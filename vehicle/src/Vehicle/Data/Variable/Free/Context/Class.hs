@@ -9,7 +9,6 @@ import Control.Monad.Writer
 import Data.Data (Proxy (..))
 import Vehicle.Compile.Prelude
 import Vehicle.Data.Builtin.Interface.Print
-import Vehicle.Data.Code.Value
 import Vehicle.Data.Variable.Bound.Context.Generic
 import Vehicle.Data.Variable.Bound.Context.Name.Instance
 import Vehicle.Data.Variable.Bound.Context.Tensor.Instance
@@ -85,7 +84,7 @@ instance (MonadFreeContext builtin m) => MonadFreeContext builtin (MaybeT m) whe
 getFreeEnv ::
   forall builtin m.
   (MonadFreeContext builtin m) =>
-  m (FreeEnv builtin)
+  m (FreeCtx builtin)
 getFreeEnv = do
   ctx <- getFreeCtx (Proxy @builtin)
   return ctx

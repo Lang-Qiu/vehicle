@@ -1,6 +1,5 @@
 module Vehicle.Compile.Normalise.NBE
   ( MonadNorm,
-    FreeEnv,
     normalise,
     normaliseInEmptyFreeEnv,
     normaliseAppInEmptyFreeEnv,

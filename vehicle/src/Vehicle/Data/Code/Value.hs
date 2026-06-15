@@ -22,7 +22,6 @@ module Vehicle.Data.Code.Value
     boundEnvToCtx,
     traverseEnv,
     traverseEnv_,
-    FreeEnv,
     emptyBoundEnv,
     GluedExpr (..),
     GluedType,
@@ -33,7 +32,6 @@ where
 import Control.Monad (void)
 import Data.Bifunctor (Bifunctor (..))
 import Data.Foldable (traverse_)
-import Data.Map (Map)
 import Data.Map.Ordered (OMap)
 import Data.Maybe (fromMaybe)
 import GHC.Generics
@@ -159,8 +157,6 @@ cheatEnvToValues (BoundEnv env) = fmap entryToValue env
 
 ----------------------------------------------------------------------------
 -- Free environments
-
-type FreeEnv builtin = Map Identifier (VDecl builtin)
 
 traverseEnv_ :: (Monad m) => (Value builtin -> m ()) -> BoundEnv builtin -> m ()
 traverseEnv_ f (BoundEnv env) = traverse_ (\(_, v) -> f v) env

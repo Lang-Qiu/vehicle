@@ -37,8 +37,7 @@ import Vehicle.Data.Builtin.Standard
 import Vehicle.Data.Builtin.Standard.Instances (standardBuiltinInstances)
 import Vehicle.Data.Builtin.Standard.Scoping ()
 import Vehicle.Data.Builtin.Standard.Type ()
-import Vehicle.Data.Code.ModuleInterface (ImportedModuleContext, ModuleInterface (..), mergeImportedFreeEnvs, typedModule)
-import Vehicle.Data.Code.Value (FreeEnv)
+import Vehicle.Data.Code.ModuleInterface (ImportedModuleContext, ModuleInterface (..), mergeImportedFreeCtxs, typedModule)
 import Vehicle.Data.Variable.Free.Context (runFreeContextT)
 import Vehicle.Libraries (ensureLatestVersionOfLibraryInstalled, resolveLibrary)
 import Vehicle.Libraries.Core (ResolvedLibrary (..))
@@ -151,7 +150,7 @@ instance Semigroup ModuleStatus where
 
 data ModuleInfo = ModuleInfo
   { moduleInterface :: ModuleInterface Builtin,
-    moduleFreeEnv :: FreeEnv Builtin,
+    moduleFreeCtx :: FreeCtx Builtin,
     moduleStatus :: ModuleStatus
   }
 
@@ -324,11 +323,11 @@ loadCachedModule moduleFile implicitImports moduleText moduleInterface = do
   case status of
     Changed -> parseAndTypeCheckModule moduleFile implicitImports moduleText
     Unchanged -> do
-      freeEnv <- calculateModuleEnv importedCtx decls
+      freeCtx <- calculateModuleCtx importedCtx decls
       return $
         ModuleInfo
           { moduleInterface = moduleInterface,
-            moduleFreeEnv = freeEnv,
+            moduleFreeCtx = freeCtx,
             moduleStatus = Unchanged
           }
 
@@ -340,7 +339,7 @@ loadImports imports = do
   results <- forM imports $ \importStatement -> do
     let modulePath = importPath importStatement
     ModuleInfo {..} <- loadModule modulePath
-    return (moduleStatus, (modulePath, moduleInterface, moduleFreeEnv))
+    return (moduleStatus, (modulePath, moduleInterface, moduleFreeCtx))
 
   let (statuses, importedCtx) = unzipF results
   let finalStatus = foldr (<>) Unchanged statuses
@@ -379,19 +378,19 @@ parseAndTypeCheckModule moduleFile implicitImports moduleText = do
   return $
     ModuleInfo
       { moduleInterface = moduleInterface,
-        moduleFreeEnv = moduleEnv,
+        moduleFreeCtx = moduleEnv,
         moduleStatus = Changed
       }
 
-calculateModuleEnv ::
+calculateModuleCtx ::
   forall m.
   (MonadCompile m) =>
   ImportedModuleContext Builtin ->
   [Decl Builtin] ->
-  m (FreeEnv Builtin)
-calculateModuleEnv importedCtx = go (mergeImportedFreeEnvs importedCtx)
+  m (FreeCtx Builtin)
+calculateModuleCtx importedCtx = go (mergeImportedFreeCtxs importedCtx)
   where
-    go :: FreeEnv Builtin -> [Decl Builtin] -> m (FreeEnv Builtin)
+    go :: FreeCtx Builtin -> [Decl Builtin] -> m (FreeCtx Builtin)
     go env = \case
       [] -> return env
       d : ds -> do
