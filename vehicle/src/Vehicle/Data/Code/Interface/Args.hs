@@ -16,9 +16,9 @@ import Vehicle.Prelude
 class IsArgs args where
   accessSpine :: Accessor [GenericArg expr] (args expr)
 
-class HasLambdaConstructor thunk closure | thunk -> closure where
+class HasLambdaConstructor expr thunk closure | expr -> thunk, thunk -> expr, thunk -> closure where
   accessForcedLamC :: Accessor (thunk builtin) (GenericBinder (thunk builtin), closure builtin)
-  accessBoundVarC :: Accessor (thunk builtin) (Lv, [GenericArg (thunk builtin)])
+  accessBoundVarC :: Accessor (expr builtin) (Lv, [GenericArg (thunk builtin)])
 
 --------------------------------------------------------------------------------
 -- Op1Args
@@ -516,7 +516,7 @@ data QuantifyRatTensorArgs expr body = QuantifyRatTensorArgs
   }
 
 accessQuantifyRatTensorSpine ::
-  (HasLambdaConstructor thunk closure) =>
+  (HasLambdaConstructor expr thunk closure) =>
   Accessor [GenericArg (thunk builtin)] (QuantifyRatTensorArgs (thunk builtin) (closure builtin))
 accessQuantifyRatTensorSpine =
   Access
@@ -539,7 +539,7 @@ data QuantifyRecordArgs expr body = QuantifyRecordArgs
   }
 
 accessQuantifyRecordSpine ::
-  (HasLambdaConstructor thunk closure) =>
+  (HasLambdaConstructor expr thunk closure) =>
   Accessor [GenericArg (thunk builtin)] (QuantifyRecordArgs (thunk builtin) (closure builtin))
 accessQuantifyRecordSpine =
   Access

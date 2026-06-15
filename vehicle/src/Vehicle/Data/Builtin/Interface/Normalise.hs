@@ -69,7 +69,7 @@ class (PrintableBuiltin builtin) => NormalisableBuiltin builtin where
       Quote (expr builtin) (Expr builtin),
       NormalisableExpr expr thunk,
       HasBuiltinConstructor expr thunk,
-      HasLambdaConstructor thunk Closure
+      HasLambdaConstructor expr thunk Closure
     ) =>
     builtin ->
     EvalScheme expr thunk builtin m
@@ -292,7 +292,7 @@ evalImplies (TensorOp2Args ds xs ys) = do
 
 evalReduceAndTensor ::
   forall m expr thunk builtin.
-  (MonadNormBuiltin m, PrintableBuiltin builtin, Quote (expr builtin) (Expr builtin), HasLambdaConstructor thunk Closure, HasBuiltinConstructor expr thunk, NormalisableExpr expr thunk, NormalisableBuiltin builtin, BuiltinHasNatType builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin, BuiltinHasTensors builtin, BuiltinHasListLiterals builtin, BuiltinHasNatLiterals builtin, BuiltinHasBoolLiterals builtin, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin) =>
+  (MonadNormBuiltin m, PrintableBuiltin builtin, Quote (expr builtin) (Expr builtin), HasLambdaConstructor expr thunk Closure, HasBuiltinConstructor expr thunk, NormalisableExpr expr thunk, NormalisableBuiltin builtin, BuiltinHasNatType builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin, BuiltinHasTensors builtin, BuiltinHasListLiterals builtin, BuiltinHasNatLiterals builtin, BuiltinHasBoolLiterals builtin, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin) =>
   NamedBoundCtx ->
   EvalApp expr thunk builtin m ->
   Eval expr builtin m ->
@@ -319,7 +319,7 @@ evalReduceAndTensor ctx evalApp eval (TensorReductionArgs dims t) = go t
 -- For example `foreach i . xs ! i + ys ! i` becomes `xs + ys`.
 fuseReduceAndForeachTensor ::
   forall m expr thunk builtin.
-  (MonadLogger m, PrintableBuiltin builtin, Quote (expr builtin) (Expr builtin), NormalisableExpr expr thunk, HasBuiltinConstructor expr thunk, HasLambdaConstructor thunk Closure, NormalisableBuiltin builtin, BuiltinHasNatType builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin, BuiltinHasTensors builtin, BuiltinHasListLiterals builtin, BuiltinHasNatLiterals builtin, BuiltinHasBoolLiterals builtin, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin) =>
+  (MonadLogger m, PrintableBuiltin builtin, Quote (expr builtin) (Expr builtin), NormalisableExpr expr thunk, HasBuiltinConstructor expr thunk, HasLambdaConstructor expr thunk Closure, NormalisableBuiltin builtin, BuiltinHasNatType builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin, BuiltinHasTensors builtin, BuiltinHasListLiterals builtin, BuiltinHasNatLiterals builtin, BuiltinHasBoolLiterals builtin, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin) =>
   NamedBoundCtx ->
   EvalApp expr thunk builtin m ->
   Eval expr builtin m ->
@@ -660,7 +660,7 @@ type HasOptimisedAtBuiltins builtin =
 -- For example `foreach i . xs ! i + ys ! i` becomes `xs + ys`.
 evalForeachTensor ::
   forall expr thunk builtin m.
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, Quote (expr builtin) (Expr builtin), HasTensorLiterals expr builtin, HasBuiltinConstructor expr thunk, HasLiftableTensorOperations expr thunk builtin, HasLambdaConstructor thunk Closure, HasOptimisedAtBuiltins builtin) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk, Quote (expr builtin) (Expr builtin), HasTensorLiterals expr builtin, HasBuiltinConstructor expr thunk, HasLiftableTensorOperations expr thunk builtin, HasLambdaConstructor expr thunk Closure, HasOptimisedAtBuiltins builtin) =>
   NamedBoundCtx ->
   EvalApp expr thunk builtin m ->
   Eval expr builtin m ->
@@ -684,7 +684,7 @@ evalForeachTensor ctx evalApp eval (ForeachTensorArgs typ d ds fn) =
 
 liftForeach ::
   forall expr thunk builtin m.
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin, HasOptimisedAtBuiltins builtin, HasLambdaConstructor thunk Closure, HasBuiltinConstructor expr thunk) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin, HasOptimisedAtBuiltins builtin, HasLambdaConstructor expr thunk Closure, HasBuiltinConstructor expr thunk) =>
   NamedBoundCtx ->
   (thunk builtin -> thunk builtin -> m (expr builtin)) ->
   Lv ->
@@ -735,7 +735,8 @@ liftForeach ctx evalForeach lv d = go (force d)
     goAt :: expr builtin -> Maybe (m (expr builtin))
     goAt value = case getExpr accessAtTensor value of
       Just (AtTensorArgs _ _ _ xs i) -> do
-        case getExpr accessBoundVarC i of
+        let i' = force i
+        case getExpr accessBoundVarC i' of
           Just (lv1, [] :: [GenericArg (thunk builtin)]) | lv1 == lv -> Just $ return $ force xs
           _ -> Nothing
       _ -> Nothing

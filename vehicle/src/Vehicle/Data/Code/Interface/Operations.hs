@@ -163,7 +163,7 @@ accessCompareRatTensorReduced :: (HasBoolExpr expr thunk builtin) => RatTensorRe
 accessCompareRatTensorReduced = accessOpAndArgs accessCompareRatTensorReducedBuiltin
 
 accessQuantifyRatTensor ::
-  (HasBoolExpr expr thunk builtin, HasLambdaConstructor thunk closure) =>
+  (HasBoolExpr expr thunk builtin, HasLambdaConstructor expr thunk closure) =>
   Accessor (expr builtin) (Quantifier, QuantifyRatTensorArgs (thunk builtin) (closure builtin))
 accessQuantifyRatTensor =
   Access
@@ -177,7 +177,7 @@ accessQuantifyRatTensor =
     }
 
 accessQuantifyRecord ::
-  (HasBoolExpr expr thunk builtin, HasLambdaConstructor thunk closure) =>
+  (HasBoolExpr expr thunk builtin, HasLambdaConstructor expr thunk closure) =>
   Accessor (expr builtin) (Quantifier, QuantifyRecordArgs (thunk builtin) (closure builtin))
 accessQuantifyRecord =
   Access

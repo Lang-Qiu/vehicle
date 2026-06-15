@@ -1,8 +1,5 @@
-module Vehicle.Data.Code.ForcedValue where
-
-{-
-  ( Closure (..),
-    Value (..),
+module Vehicle.Data.Code.ForcedValue
+  ( Value (..),
     VType,
     VArg,
     VBinder,
@@ -37,7 +34,7 @@ import Data.Map (Map)
 import Data.Map.Ordered (OMap)
 import Data.Maybe (fromMaybe)
 import GHC.Generics
-import Vehicle.Data.AST.Expr.Scoped (Expr)
+import Vehicle.Data.AST.Expr.Scoped (Expr (..))
 import Vehicle.Data.Builtin.Interface
 import Vehicle.Data.Code.Interface
 import Vehicle.Data.Universe (UniverseLevel)
@@ -51,7 +48,10 @@ import Vehicle.Prelude
 -----------------------------------------------------------------------------
 -- Thunks
 
-data Thunk builtin = Thunk (BoundEnv builtin) (Expr builtin)
+data Thunk builtin
+  = Forced (Value builtin)
+  | Unforced (BoundEnv builtin) (Expr builtin)
+  deriving (Show, Generic, Eq, Ord)
 
 -- | Closures for weak-head normal-form.
 data Closure builtin = Closure (BoundEnv builtin) (Expr builtin)
@@ -152,7 +152,7 @@ cheatEnvToValues (BoundEnv env) = fmap entryToValue env
     entryToValue :: (GenericBinder (), EnvEntry builtin) -> Value builtin
     entryToValue (binder, value) = do
       let ident = stdlibIdentifier (fromMaybe "_" (nameOf binder) <> " =")
-      let arg = explicit value
+      let arg = explicit $ Forced value
       VFreeVar ident [arg]
 
 ----------------------------------------------------------------------------
@@ -203,7 +203,7 @@ data DimensionedTensorValue builtin = TensorValue
 -----------------------------------------------------------------------------
 -- Instances
 
-instance (HasBuiltinConstructor Value Value) where
+instance HasBuiltinConstructor Value Thunk where
   accessBuiltinC =
     Access
       { getExpr = \case
@@ -211,13 +211,21 @@ instance (HasBuiltinConstructor Value Value) where
           _ -> Nothing,
         mkExpr = uncurry VBuiltin
       }
+  exprToArg = Forced
 
-instance HasLambdaConstructor Value Closure where
-  accessLamC =
+instance HasLambdaConstructor Value Thunk Closure where
+  accessForcedLamC =
     Access
       { getExpr = \case
-          VLam binder closure -> Just (binder, closure)
+          Forced (VLam binder closure) -> Just (binder, closure)
+          Unforced env (Lam _p binder body) -> Just (fmap (Unforced env) binder, Closure env body)
           _ -> Nothing,
-        mkExpr = uncurry VLam
+        mkExpr = \(binder, closure) -> Forced $ VLam binder closure
       }
--}
+  accessBoundVarC =
+    Access
+      { getExpr = \case
+          VBoundVar lv spine -> Just (lv, spine)
+          _ -> Nothing,
+        mkExpr = uncurry VBoundVar
+      }

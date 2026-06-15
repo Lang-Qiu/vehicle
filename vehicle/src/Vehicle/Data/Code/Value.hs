@@ -215,7 +215,7 @@ instance (HasBuiltinConstructor Value Value) where
       }
   exprToArg = id
 
-instance HasLambdaConstructor Value Closure where
+instance HasLambdaConstructor Value Value Closure where
   accessForcedLamC =
     Access
       { getExpr = \case
