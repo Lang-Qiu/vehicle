@@ -13,19 +13,19 @@ import Vehicle.Data.Builtin.Standard.Core
 import Vehicle.Data.Code.Interface
 import Vehicle.Data.Code.Value
 import Vehicle.Data.Real (ExtendedRational (..))
-import Vehicle.Prelude (GenericArg (..), HasIdentifier (identifierOf))
+import Vehicle.Prelude (HasIdentifier (identifierOf))
 
 ---------------------------------------------------------------------------------
 --- Normalisation
 
-instance (HasBuiltinConstructor expr) => HasTensorLiterals expr Builtin where
+instance (HasBuiltinConstructor expr thunk) => HasTensorLiterals expr Builtin where
   tensorLiterals =
     [ Wrapper accessBoolTensorLiteral,
       Wrapper accessNatTensorLiteral,
       Wrapper accessRatTensorLiteral
     ]
 
-instance HasLiftableTensorOperations Builtin where
+instance (HasBuiltinConstructor expr thunk, NormalisableExpr expr thunk) => HasLiftableTensorOperations expr thunk Builtin where
   liftableTensorOp1s =
     [ (getExpr accessNegRatTensor, evalNegRatTensor, IRatType),
       (getExpr accessNotTensor, evalNot, IBoolType)
@@ -122,26 +122,44 @@ instance NormalisableBuiltin Builtin where
         forceEvalSimpleBuiltin p b evalStackTensor
     _ -> Nothing
 
-evalFromNatToNat :: (MonadNormBuiltin m) => EvalSimple FromNatToSimpleArgs expr Builtin m
-evalFromNatToNat (FromNatToSimpleArgs v _) = return v
+evalFromNatToNat ::
+  (MonadNormBuiltin m, NormalisableExpr expr thunk) =>
+  EvalSimple expr thunk FromNatToSimpleArgs Builtin m
+evalFromNatToNat (FromNatToSimpleArgs v _) = return $ force v
 
-evalFromNatToIndex :: (MonadNormBuiltin m, HasBuiltinConstructor expr) => EvalSimple FromNatToIndexArgs expr Builtin m
-evalFromNatToIndex args = return $ case args of
-  FromNatToIndexArgs d (INatLiteral v) _ -> IIndexLiteral v d
-  _ -> mkExpr accessFromNatToIndex args
+evalFromNatToIndex ::
+  forall m expr thunk.
+  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasBuiltinConstructor expr thunk) =>
+  EvalSimple expr thunk FromNatToIndexArgs Builtin m
+evalFromNatToIndex args@(FromNatToIndexArgs d value _) = do
+  let forcedValue = force @expr value
+  return $ case forcedValue of
+    INatLiteral v -> IIndexLiteral v d
+    _ -> mkExpr accessFromNatToIndex args
 
-evalFromNatToRat :: (MonadNormBuiltin m, HasBuiltinConstructor expr) => EvalSimple FromNatToSimpleArgs expr Builtin m
-evalFromNatToRat args = return $ case args of
-  FromNatToSimpleArgs (INatLiteral n) _ -> IRatLiteral $ Finite $ fromIntegral n
-  _ -> mkExpr accessFromNatToRat args
+evalFromNatToRat ::
+  forall m expr thunk.
+  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasBuiltinConstructor expr thunk) =>
+  EvalSimple expr thunk FromNatToSimpleArgs Builtin m
+evalFromNatToRat args@(FromNatToSimpleArgs value _) = do
+  let forcedValue = force @expr value
+  return $ case forcedValue of
+    INatLiteral n -> IRatLiteral $ Finite $ fromIntegral n
+    _ -> mkExpr accessFromNatToRat args
 
-evalFromRatToRat :: (MonadNormBuiltin m) => EvalSimple Op1Args expr Builtin m
-evalFromRatToRat (Op1Args x) = return x
+evalFromRatToRat ::
+  (MonadNormBuiltin m, NormalisableExpr expr thunk) =>
+  EvalSimple expr thunk Op1Args Builtin m
+evalFromRatToRat (Op1Args x) = return $ force x
 
-evalVectorToList :: (MonadNormBuiltin m, HasBuiltinConstructor expr) => EvalSimple VectorToListArgs expr Builtin m
-evalVectorToList args@(VectorToListArgs t d xs) =
-  return $ case argExpr d of
-    INatLiteral n | n == length xs -> mkListExpr (argExpr t) xs
+evalVectorToList ::
+  forall expr thunk m.
+  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasBuiltinConstructor expr thunk) =>
+  EvalSimple expr thunk VectorToListArgs Builtin m
+evalVectorToList args@(VectorToListArgs t d xs) = do
+  let d' = force @expr d
+  return $ case d' of
+    INatLiteral n | n == length xs -> mkListExpr t xs
     _ -> mkExpr accessFromVectorToList args
 
 foldReduceAndComparison ::

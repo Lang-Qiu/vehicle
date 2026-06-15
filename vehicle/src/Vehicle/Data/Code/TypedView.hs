@@ -248,7 +248,7 @@ toComparison (op, TensorOp2Args dims e1 e2) = case toDimensionsValue dims of
   VDimsCons d ds -> mkExpr accessCompareRatTensorReduced (op, TensorReduceComparisonArgs d ds e1 e2)
   _ -> developerError "Unexpected tensorOp2Args for comparison"
 
-evalCompareRatTensor :: (MonadNormBuiltin m, MonadFreeContext Builtin m, MonadReadableNameContext m) => ComparisonOp -> EvalSimple TensorOp2Args Value Builtin m
+evalCompareRatTensor :: (MonadNormBuiltin m, MonadFreeContext Builtin m, MonadReadableNameContext m) => ComparisonOp -> EvalSimple Value Value TensorOp2Args Builtin m
 evalCompareRatTensor op args@(TensorOp2Args dims e1 e2) = case toDimensionsValue dims of
   VDimsNil -> evalCompareRatTensorPointwise op args
   VDimsCons d ds -> do

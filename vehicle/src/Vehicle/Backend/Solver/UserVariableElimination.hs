@@ -32,7 +32,7 @@ import Vehicle.Compile.Resource
 import Vehicle.Compile.Unblock (OperationUnblockingFunction, TypeUnblockingFunction, UnblockingActions (..))
 import Vehicle.Compile.Unblock qualified as Unblocking
 import Vehicle.Compile.Variable (createUserVar)
-import Vehicle.Data.Builtin.Interface.Normalise (evalAtTensor, unoptimisedEvalReduceAndTensor)
+import Vehicle.Data.Builtin.Interface.Normalise (evalAtTensor, getDims, unoptimisedEvalReduceAndTensor)
 import Vehicle.Data.Builtin.Standard
 import Vehicle.Data.Builtin.Standard.Scoping (constructFromTensorFreeVar, constructTensorisableDims, constructToTensorFreeVar)
 import Vehicle.Data.Code.BooleanExpr (elimIfTree)

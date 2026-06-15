@@ -20,8 +20,8 @@ import Vehicle.Prelude.Logging
 -- Tensors of values
 
 type HasRatTensors builtin =
-  ( HasRatExpr Value builtin,
-    HasRatType Value builtin,
+  ( HasRatExpr Value Value builtin,
+    HasRatType Value Value builtin,
     HasTensorLiterals Value builtin
   )
 

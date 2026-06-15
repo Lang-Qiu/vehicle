@@ -12,9 +12,9 @@ import Vehicle.Compile.Prelude
 import Vehicle.Compile.Scope.Core
 import Vehicle.Compile.Sugar.Core
 import Vehicle.Data.AST.Expr.Desugared qualified as D (Expr (..), normAppList)
+import Vehicle.Data.Builtin.Interface.Normalise (getDims)
 import Vehicle.Data.Builtin.Standard
 import Vehicle.Data.Code.DSL
-import Vehicle.Data.Code.Interface (getDims)
 import Vehicle.Data.Code.TypedView (TypeValue (VRatTensorType), toTypeValue)
 import Vehicle.Data.Code.Value
 import Vehicle.Data.DSL

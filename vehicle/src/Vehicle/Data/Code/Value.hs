@@ -205,7 +205,7 @@ data DimensionedTensorValue builtin = TensorValue
 -----------------------------------------------------------------------------
 -- Instances
 
-instance (HasBuiltinConstructor Value) where
+instance (HasBuiltinConstructor Value Value) where
   accessBuiltinC =
     Access
       { getExpr = \case
@@ -213,12 +213,20 @@ instance (HasBuiltinConstructor Value) where
           _ -> Nothing,
         mkExpr = uncurry VBuiltin
       }
+  exprToArg = id
 
 instance HasLambdaConstructor Value Closure where
-  accessLamC =
+  accessForcedLamC =
     Access
       { getExpr = \case
           VLam binder closure -> Just (binder, closure)
           _ -> Nothing,
         mkExpr = uncurry VLam
+      }
+  accessBoundVarC =
+    Access
+      { getExpr = \case
+          VBoundVar lv spine -> Just (lv, spine)
+          _ -> Nothing,
+        mkExpr = uncurry VBoundVar
       }

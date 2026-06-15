@@ -12,7 +12,6 @@ import Vehicle.Data.Builtin.Interface.Print
 import Vehicle.Data.Builtin.Standard.Core (Builtin)
 import Vehicle.Data.Builtin.Standard.Core qualified as S
 import Vehicle.Data.Code.Interface
-import Vehicle.Data.Code.Value (Value)
 import Vehicle.Data.Real
 import Vehicle.Data.Tensor (Tensor)
 import Vehicle.Prelude (Name, Pretty (..), developerError)
@@ -309,13 +308,16 @@ instance BuiltinHasForeach LossBuiltin where
 --------------------------------------------------------------------------------
 -- Normalisation
 
-instance HasTensorLiterals Value LossBuiltin where
+instance (HasBuiltinConstructor expr thunk) => HasTensorLiterals expr LossBuiltin where
   tensorLiterals =
     [ Wrapper accessNatTensorLiteral,
       Wrapper accessRatTensorLiteral
     ]
 
-instance HasLiftableTensorOperations LossBuiltin where
+instance
+  (HasBuiltinConstructor expr thunk, NormalisableExpr expr thunk) =>
+  HasLiftableTensorOperations expr thunk LossBuiltin
+  where
   liftableTensorOp1s =
     [ (getExpr accessNegRatTensor, evalNegRatTensor, IRatType)
     ]

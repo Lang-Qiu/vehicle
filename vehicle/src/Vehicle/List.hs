@@ -265,7 +265,7 @@ searchSpine :: (MonadListProperty m) => Spine Builtin -> m ()
 searchSpine = traverse_ (traverse_ searchValue)
 
 searchBuiltinForQuantifier :: (MonadListProperty m) => Value Builtin -> m ()
-searchBuiltinForQuantifier value = case getExpr (accessQuantifyRatTensor @Value @Builtin @Closure) value of
+searchBuiltinForQuantifier value = case getExpr (accessQuantifyRatTensor @Value @Value @Builtin @Closure) value of
   Just (q, args) -> do
     let (name, p) = getNamedBinderInfo (quantifyBinder args)
     let typeText = entityTypeText (typeOf $ quantifyBinder args)
