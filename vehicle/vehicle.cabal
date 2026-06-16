@@ -152,7 +152,6 @@ library
     Vehicle.Compile.ExpandResources.Parameter
     Vehicle.Compile.Monomorphisation
     Vehicle.Compile.Normalise.NBE
-    Vehicle.Compile.Normalise.NBE.Forced
     Vehicle.Compile.Normalise.Quote
     Vehicle.Compile.Prelude
     Vehicle.Compile.Print

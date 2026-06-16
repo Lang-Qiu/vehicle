@@ -19,6 +19,7 @@ import Vehicle.Backend.Solver.UserVariableElimination.Error
 import Vehicle.Compile.Error
 import Vehicle.Compile.ExpandResources (expandResources)
 import Vehicle.Compile.ExpandResources.Core
+import Vehicle.Compile.ExpandResources.Network (getTensorRecordShape)
 import Vehicle.Compile.LiftIf (unfoldIf)
 import Vehicle.Compile.LowerNot (lowerNot, negateRatTensorQuantifierBody, negateRecordQuantifierBody)
 import Vehicle.Compile.Normalise.NBE
@@ -28,6 +29,10 @@ import Vehicle.Compile.Print.Warning ()
 import Vehicle.Compile.Property (traverseMultiProperty)
 import Vehicle.Compile.Unblock (UnblockingActions (..), unblockBoolExpr)
 import Vehicle.Data.Builtin.Standard
+<<<<<<< HEAD
+=======
+import Vehicle.Data.Builtin.Standard.Scoping (constructFromTensorFreeVar)
+>>>>>>> dcb38523 (Removed normalisation of decls)
 import Vehicle.Data.Code.BooleanExpr
 import Vehicle.Data.Code.Interface
 import Vehicle.Data.Code.TypedView
@@ -118,8 +123,7 @@ compileDecls ::
 compileDecls settings = \case
   [] -> return []
   (d : ds) -> do
-    decl <- evalDecl d
-    property <- case decl of
+    property <- case d of
       DefFunction p ident anns typ body
         | isAnnotatedAsProperty anns ->
             Just <$> do
@@ -130,7 +134,7 @@ compileDecls settings = \case
                 return (name, multiProperty)
       _ -> return Nothing
 
-    addDeclEntryToContext decl $ do
+    addDeclEntryToContext d $ do
       properties <- compileDecls settings ds
       return $ maybeToList property ++ properties
 
@@ -138,14 +142,16 @@ compilePropertyDecl ::
   (MonadStdIO m, MonadCompile m, MonadFreeContext Builtin m) =>
   CompilationSettings ->
   DeclProvenance ->
-  VType Builtin ->
-  Value Builtin ->
+  Type Builtin ->
+  Expr Builtin ->
   m (MultiProperty PropertyAddress)
 compilePropertyDecl settings prov typ body = do
   let compilePropertyFn = compileSingleProperty settings prov
-  logDebug MaxDetail $ prettyFriendlyEmptyCtx typ
-  logDebug MaxDetail $ prettyFriendlyEmptyCtx body
-  errorOrResult <- traverseMultiProperty compilePropertyFn (nameOf prov) typ body
+  normType <- evalInEmptyEnv typ
+  normBody <- evalInEmptyEnv body
+  logDebug MaxDetail $ prettyFriendlyEmptyCtx normType
+  logDebug MaxDetail $ prettyFriendlyEmptyCtx normBody
+  errorOrResult <- traverseMultiProperty compilePropertyFn (nameOf prov) normType normBody
   case errorOrResult of
     Left err -> throwError $ MultiPropertyTraveralError prov err
     Right result -> return result
@@ -249,6 +255,46 @@ compileQuantifiedQuerySet isPropertyNegated args =
           Right recordArgs -> eliminateExistsRecord recordArgs
     (maybePartitions, globalCtx) <- runStateT action emptyGlobalCtx
     compileQuerySetPartitions globalCtx isPropertyNegated maybePartitions
+
+-- | Takes a record quantifier and wraps the binder & body in a tensor quantifier
+--  e.g. given Pair has fields { a : Real, b : Real }
+--  forall (r : Pair) . (body)
+--  becomes
+--  forall (_t0 : tensor Real [2]) . (body (_PairFromTensor _t0))
+wrapQuantifyRecord ::
+  ( MonadPropertyStructure m,
+    MonadSupply QueryID m,
+    MonadStdIO m,
+    MonadFreeContext Builtin m
+  ) =>
+  QuantifyRecordArgs (Value Builtin) (Closure Builtin) ->
+  m (QuantifyRatTensorArgs (Value Builtin) (Closure Builtin))
+wrapQuantifyRecord QuantifyRecordArgs {..} = do
+  namedCtx <- getNameContext
+  recordTypeIdent <- case toTypeValue quantifyRecordType of
+    VFreeTypeVar v _spine -> pure v
+    _ -> developerError "Record binder is not of expected format."
+
+  -- Construct \r -> body from binder and body in record quantifier args
+  recordQLam <- unnormaliseInCtx $ VLam quantifyRecordBinder quantifyRecordBody
+  fields <- getRecordFields recordTypeIdent
+  shape <- getTensorRecordShape fields
+  let dims = mkDims shape
+
+  -- Build tensor binder with appropriate dims and type for record
+  let Closure boundEnv _body = quantifyRecordBody
+  tensorType <- eval namedCtx boundEnv $ fromDSL mempty $ tTensor tRat (toDSL dims)
+  normalisedDims <- eval namedCtx boundEnv dims
+  let tensorBinder = mkExplicitBinder tensorType (Just (mempty, getFreshTensorBinderName namedCtx))
+
+  let tensorBoundVar = explicit $ BoundVar mempty 0
+  recordTypeProv <- getRecordProvenance recordTypeIdent
+  -- Construct _PairFromTensor _t0
+  let fromTensorExpr = App (constructFromTensorFreeVar recordTypeIdent recordTypeProv) [tensorBoundVar]
+
+  -- Construct body (_PairFromTensor _t0)
+  let nestedBody = App recordQLam [Arg Explicit Relevant fromTensorExpr]
+  return $ QuantifyRatTensorArgs normalisedDims tensorBinder (Closure boundEnv nestedBody)
 
 -- | We only need this because we can't evaluate networks in the compiler.
 compileUnquantifiedQuerySet ::

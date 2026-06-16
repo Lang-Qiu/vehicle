@@ -6,9 +6,6 @@ module Vehicle.Data.Code.Value
     VBinder,
     VTelescope,
     VRecordFields,
-    VDecl,
-    VModule,
-    VProg,
     VDims,
     Spine,
     getNMeta,
@@ -79,12 +76,6 @@ type VBinder builtin = GenericBinder (Value builtin)
 type VTelescope builtin = GenericTelescope (Value builtin)
 
 type VRecordFields builtin = OMap FieldName (Value builtin)
-
-type VDecl builtin = GenericDecl (Value builtin)
-
-type VModule builtin = GenericModule (Value builtin)
-
-type VProg builtin = GenericModule (Value builtin)
 
 type VDims builtin = Value builtin
 

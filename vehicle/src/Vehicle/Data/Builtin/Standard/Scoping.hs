@@ -12,13 +12,10 @@ import Vehicle.Compile.Prelude
 import Vehicle.Compile.Scope.Core
 import Vehicle.Compile.Sugar.Core
 import Vehicle.Data.AST.Expr.Desugared qualified as D (Expr (..), normAppList)
-import Vehicle.Data.Builtin.Interface.Normalise (getDims)
 import Vehicle.Data.Builtin.Standard
 import Vehicle.Data.Code.DSL
-import Vehicle.Data.Code.TypedView (TypeValue (VRatTensorType), toTypeValue)
-import Vehicle.Data.Code.Value
 import Vehicle.Data.DSL
-import Vehicle.Data.Tensor (TensorShape, pattern ZeroDimTensor)
+import Vehicle.Data.Tensor (pattern ZeroDimTensor)
 import Vehicle.Libraries.StandardLibrary
 
 instance ScopableBuiltin Builtin where
@@ -337,18 +334,6 @@ createComparisonField recordType toTensor fieldIdent = do
 -- -----------------------------------------------------------------------------------------------
 -- Record/Tensorisable util functions
 -- Not sure if these should go here or if they are at the right level of abstraction
-
-constructTensorisableDims ::
-  GenericRecordFields (Value Builtin) ->
-  TensorShape
-constructTensorisableDims [] = []
-constructTensorisableDims fields@((_n, typ) : _fs) =
-  case toTypeValue typ of
-    (VRatTensorType dims) ->
-      case getDims dims of
-        Just d -> length fields : d
-        Nothing -> [length fields]
-    _ -> [length fields]
 
 constructFromTensorFreeVar ::
   Identifier ->

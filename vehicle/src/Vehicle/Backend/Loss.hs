@@ -13,7 +13,7 @@ import Vehicle.Backend.Loss.LossCompilation
 import Vehicle.Backend.Loss.LossCompilation qualified as Loss ()
 import Vehicle.Backend.Prelude (DifferentiableLogicID)
 import Vehicle.Compile.Error
-import Vehicle.Compile.Normalise.NBE (evalDecl)
+import Vehicle.Compile.Normalise.NBE (evalInEmptyEnv)
 import Vehicle.Compile.Normalise.Quote (unnormalise)
 import Vehicle.Compile.Prelude
 import Vehicle.Data.Builtin.Loss (LossBuiltin)
@@ -49,11 +49,10 @@ convertDecls ::
 convertDecls logicID logic = \case
   [] -> return []
   decl : decls -> do
-    normDecl <- evalDecl decl
-    maybeLossDecl <- convertDecl logicID logic normDecl
+    maybeLossDecl <- convertDecl logicID logic decl
     decls' <-
       maybe id addDeclToContext maybeLossDecl $
-        addDeclEntryToContext normDecl $
+        addDeclEntryToContext decl $
           convertDecls logicID logic decls
     return $ maybeToList maybeLossDecl ++ decls'
 
@@ -62,21 +61,26 @@ convertDecl ::
   (MonadCompile m, MonadFreeContext Builtin m, MonadFreeContext LossBuiltin m) =>
   DifferentiableLogicID ->
   DifferentiableLogicImplementation ->
-  VDecl Builtin ->
+  Decl Builtin ->
   m (Maybe (Decl LossBuiltin))
 convertDecl logicID logic decl = case decl of
   DefAbstract p ident sort typ
-    | isAnnotatedAsExternalResource sort -> runConversion $ convertResourceDecl p ident sort typ
+    | isAnnotatedAsExternalResource sort -> do
+        normType <- evalInEmptyEnv typ
+        runConversion $ convertResourceDecl p ident sort normType
     | otherwise -> return Nothing
   DefFunction p ident ann typ expr
-    | isAnnotatedAsProperty ann -> runConversion $ convertPropertyDecl p ident ann typ expr
+    | isAnnotatedAsProperty ann -> do
+        normType <- evalInEmptyEnv typ
+        normExpr <- evalInEmptyEnv expr
+        runConversion $ convertPropertyDecl p ident ann normType normExpr
     | otherwise -> return Nothing
   DefRecord {} -> return Nothing
   where
     runConversion :: TensorBoundContextT (ReaderT LossCtx m) (Decl LossBuiltin) -> m (Maybe (Decl LossBuiltin))
     runConversion action = do
       logCompilerSection2 MidDetail ("translation of" <+> quotePretty (identifierOf decl)) $ do
-        Just <$> runMonadLogicT logicID logic decl action
+        Just <$> runMonadLogicT logicID logic (identifierOf decl, provenanceOf decl) action
 
 convertResourceDecl ::
   (MonadLogic m) =>

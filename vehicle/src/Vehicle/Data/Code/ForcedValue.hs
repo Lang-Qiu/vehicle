@@ -1,11 +1,12 @@
 module Vehicle.Data.Code.ForcedValue
   ( Value (..),
+    Closure (..),
+    Thunk (..),
     VType,
     VArg,
     VBinder,
     VTelescope,
     VRecordFields,
-    VDecl,
     VDims,
     Spine,
     getNMeta,
@@ -81,8 +82,6 @@ type VBinder builtin = GenericBinder (Thunk builtin)
 type VTelescope builtin = GenericTelescope (Thunk builtin)
 
 type VRecordFields builtin = OMap FieldName (Thunk builtin)
-
-type VDecl builtin = GenericDecl (Thunk builtin)
 
 type VDims builtin = Value builtin
 

@@ -46,11 +46,10 @@ runMonadLogicT ::
   (MonadLogger m) =>
   DifferentiableLogicID ->
   DifferentiableLogicImplementation ->
-  VDecl Builtin ->
+  DeclProvenance ->
   TensorBoundContextT (ReaderT LossCtx m) a ->
   m a
-runMonadLogicT logicID logic decl action = do
-  let declProv = (identifierOf decl, provenanceOf decl)
+runMonadLogicT logicID logic declProv action = do
   runReaderT (runFreshTensorBoundContextT action) (declProv, logicID, logic)
 
 getLogic :: (MonadLogic m) => m DifferentiableLogicImplementation

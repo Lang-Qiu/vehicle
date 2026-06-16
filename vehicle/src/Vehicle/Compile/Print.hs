@@ -27,7 +27,6 @@ import Data.Map (Map)
 import Data.Map qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as Text
-import GHC.Exts qualified as GHC (Constraint)
 import GHC.TypeLits
 import Prettyprinter (fill)
 import Vehicle.Compile.Constants.Rational
@@ -166,8 +165,11 @@ type family ShowStrategy (s :: Strategy) :: Symbol where
 
 -- | A type family you can attach to the instances below to get
 -- a trace of instance resolution printed out.
-type family Debug (strat :: Strategy) (msg :: Symbol) :: GHC.Constraint where
+
+{-
+type family Debug (strat :: Strategy) (msg :: Symbol) where
   Debug strat msg = TypeError ('Text "Debug: " ':<>: 'Text (ShowStrategy strat) ':<>: 'Text msg)
+-}
 
 -- | This type family computes the correct printing strategy given the tags
 -- and the type of the expression.
@@ -482,21 +484,6 @@ instance
   where
   prettyUsing (e, _ctx) = prettyUsing @rest $ fmap descopeValueNaively e
 
-instance
-  (PrettyUsing rest (D.Decl Builtin), PrintableBuiltin builtin) =>
-  PrettyUsing ('DescopeNaively rest) (VDecl builtin `In` ctx)
-  where
-  prettyUsing (e, _ctx) = prettyUsing @rest $ fmap descopeValueNaively e
-
-instance
-  ( PrettyUsing rest (D.Module Builtin),
-    PrintableBuiltin builtin,
-    Debug ('DescopeNaively rest) "Resolve LinearExpr"
-  ) =>
-  PrettyUsing ('DescopeNaively rest) (VProg builtin `In` ctx)
-  where
-  prettyUsing (e, _ctx) = prettyUsing @rest $ fmap descopeValueNaively e
-
 --------------------------------------------------------------------------------
 -- Value
 
@@ -762,12 +749,6 @@ instance
 instance
   (PrettyUsing rest (Binder Builtin), ConvertableBuiltin builtin Builtin) =>
   PrettyUsing ('QuoteValue rest) (VBinder builtin)
-  where
-  prettyUsing e = prettyUsing @rest $ fmap (unnormalise @(Value builtin) @(Expr Builtin) 0) e
-
-instance
-  (PrettyUsing rest (Decl Builtin), ConvertableBuiltin builtin Builtin) =>
-  PrettyUsing ('QuoteValue rest) (VDecl builtin)
   where
   prettyUsing e = prettyUsing @rest $ fmap (unnormalise @(Value builtin) @(Expr Builtin) 0) e
 

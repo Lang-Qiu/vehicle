@@ -20,7 +20,6 @@ import Vehicle.Backend.Prelude
 import Vehicle.Compile.Dependency (AdjacencyGraph, emptyAdjacencyGraph, insertEdge, insertNode, topologicalSort)
 import Vehicle.Compile.Error
 import Vehicle.Compile.Monomorphisation (monomorphise)
-import Vehicle.Compile.Normalise.NBE (evalDecl)
 import Vehicle.Compile.Prelude
 import Vehicle.Compile.Print
 import Vehicle.Compile.Print.Error
@@ -38,7 +37,6 @@ import Vehicle.Data.Builtin.Standard.Instances (standardBuiltinInstances)
 import Vehicle.Data.Builtin.Standard.Scoping ()
 import Vehicle.Data.Builtin.Standard.Type ()
 import Vehicle.Data.Code.ModuleInterface (ImportedModuleContext, ModuleInterface (..), mergeImportedFreeCtxs, typedModule)
-import Vehicle.Data.Variable.Free.Context (runFreeContextT)
 import Vehicle.Libraries (ensureLatestVersionOfLibraryInstalled, resolveLibrary)
 import Vehicle.Libraries.Core (ResolvedLibrary (..))
 import Vehicle.Libraries.StandardLibrary (standardLibrary, standardLibraryContent, standardLibraryDefinitionsModulePath, standardLibraryName)
@@ -393,9 +391,7 @@ calculateModuleCtx importedCtx = go (mergeImportedFreeCtxs importedCtx)
     go :: FreeCtx Builtin -> [Decl Builtin] -> m (FreeCtx Builtin)
     go env = \case
       [] -> return env
-      d : ds -> do
-        normDecl <- runFreeContextT env $ evalDecl d
-        go (Map.insert (identifierOf normDecl) normDecl env) ds
+      d : ds -> go (Map.insert (identifierOf d) d env) ds
 
 cyclicImportsError :: (MonadTCMProg m) => ModulePath -> [ModulePath] -> m a
 cyclicImportsError newModule previousModules =
