@@ -223,6 +223,8 @@ library
     Vehicle.Compile.LiftIf
     Vehicle.Compile.LiftMinMax
     Vehicle.Compile.LowerNot
+    Vehicle.Compile.Normalise.BuiltinForced
+    Vehicle.Compile.Normalise.NBEForced
     Vehicle.Compile.Prelude.Utils
     Vehicle.Compile.Print.Warning
     Vehicle.Compile.Property

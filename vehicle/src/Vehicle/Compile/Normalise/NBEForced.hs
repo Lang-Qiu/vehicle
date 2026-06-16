@@ -1,4 +1,8 @@
-module Vehicle.Compile.Normalise.NBEForced
+{-# OPTIONS_GHC -Wno-orphans #-}
+
+module Vehicle.Compile.Normalise.NBEForced where
+
+{-
   ( MonadNorm,
     normalise,
     normaliseInEmptyFreeEnv,
@@ -24,10 +28,7 @@ import GHC.Stack (HasCallStack)
 import Vehicle.Compile.Prelude
 import Vehicle.Compile.Print
 import Vehicle.Data.Builtin.Interface (Accessor (..))
-import Vehicle.Data.Builtin.Interface.Normalise
-  ( EvalScheme (..),
-    NormalisableBuiltin (..),
-  )
+import Vehicle.Compile.Normalise.BuiltinForced
 import Vehicle.Data.Builtin.Interface.Print
 import Vehicle.Data.Code.Interface (IsArgs (..))
 import Vehicle.Data.Code.ForcedValue
@@ -122,6 +123,9 @@ type MonadNorm builtin m =
     PrintableBuiltin builtin
   )
 
+instance NormalisableExpr ForcedValue Thunk where
+  force = _
+
 evalInEmptyEnv ::
   (MonadNorm builtin m, MonadFreeContext builtin m) =>
   Expr builtin ->
@@ -129,7 +133,7 @@ evalInEmptyEnv ::
 evalInEmptyEnv = eval mempty emptyBoundEnv
 
 evalThunk ::
-  (MonadNorm builtin m) =>
+  (MonadNorm builtin m,  MonadFreeContext builtin m) =>
   NamedBoundCtx ->
   Thunk builtin ->
   m (ForcedValue builtin)
@@ -213,7 +217,8 @@ evalApp ctx fun args@(a : as) = do
       | not (visibilityMatches binder a) ->
           visibilityError ctx fun a
       | otherwise -> do
-          let newEnv = extendEnvWithDefined (argExpr a) binder env
+          forcedArg <- evalThunk ctx $ argExpr a
+          let newEnv = extendEnvWithDefined forcedArg binder env
           body' <- eval ctx newEnv body
           evalApp ctx body' as
     VUniverse {} -> unexpected "VUniverse"
@@ -232,17 +237,28 @@ evalBuiltin ::
   m (ForcedValue builtin)
 evalBuiltin ctx b spine
   | not (isTypeClassOp b) = case evalScheme b of
-      Simple evalFn -> maybe (return $ VBuiltin b spine) evalFn (getExpr accessSpine spine)
-      NonSimple evalFn -> maybe (return $ VBuiltin b spine) (evalFn ctx evalApp eval) (getExpr accessSpine spine)
+      StandardEvaluation evalFn -> case getExpr accessSpine spine of
+        Nothing -> return $ VBuiltin b spine
+        Just args -> do
+          result <- evalFn args
+          case result of
+            FullyEvaluated value -> return value
+            PartiallyEvaluated thunk -> evalThunk ctx thunk
+            Unevaluable _args -> return $ VBuiltin b spine
       Derived ident -> do
         value <- lookupIdentValue ctx ident
         evalApp ctx value spine
       None -> return $ VBuiltin b spine
   | otherwise = do
       (inst, remainingArgs) <- findInstanceArg b spine
-      evalApp ctx inst remainingArgs
+      forcedInst <- evalThunk ctx inst
+      evalApp ctx forcedInst remainingArgs
 
-lookupIdentValue :: forall builtin m. (MonadFreeContext builtin m) => NamedBoundCtx -> Identifier -> m (ForcedValue builtin)
+lookupIdentValue ::
+  forall builtin m. (MonadFreeContext builtin m, NormalisableBuiltin builtin) =>
+  NamedBoundCtx ->
+  Identifier ->
+  m (ForcedValue builtin)
 lookupIdentValue ctx ident = do
   decl <- getDeclEntry (Proxy @builtin) ident
   case decl of
@@ -316,3 +332,4 @@ visibilityError ctx fun arg = do
   let visDoc = pretty (visibilityOf arg)
   developerError $
     unexpectedExpr currentPass (visDoc <+> "arg" <+> squotes argsDoc) <+> "Does not match function's visibility:" <> line <> indent 2 funDoc
+-}

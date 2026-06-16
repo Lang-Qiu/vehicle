@@ -45,6 +45,8 @@ import Vehicle.Data.Bound
 import Vehicle.Data.Builtin.Interface.Print
 import Vehicle.Data.Builtin.Standard.Core
 import Vehicle.Data.Code.BooleanExpr
+import Vehicle.Data.Code.ForcedValue (ForcedArg, ForcedBinder, ForcedValue)
+import Vehicle.Data.Code.ForcedValue qualified as Forced
 import Vehicle.Data.Code.LinearExpr
 import Vehicle.Data.Code.Value
 import Vehicle.Data.MaybeTrivial
@@ -213,6 +215,16 @@ type family StrategyFor (tags :: Tags) a :: Strategy where
   StrategyFor ('Unnamed tags) (Value builtin `In` ctx) = 'DescopeNaively (StrategyFor tags (D.Expr Builtin))
   StrategyFor tags (BoundEnv builtin `In` ctx) = StrategyFor tags (Value builtin `In` ctx)
   StrategyFor tags (DimensionedTensorValue builtin `In` ctx) = StrategyFor tags (Value builtin `In` ctx)
+  ------------------
+  -- ForcedValues --
+  ------------------
+  -- To print a `Value` we need to quote it first. Note that we convert it to a `Builtin` representation immediately
+  StrategyFor ('Named tags) (ForcedValue builtin `In` NamedBoundCtx) = 'QuoteValue (StrategyFor ('Named tags) (Expr Builtin `In` NamedBoundCtx))
+  StrategyFor ('Unnamed tags) (ForcedValue builtin `In` ctx) = 'DescopeNaively (StrategyFor tags (D.Expr Builtin))
+  StrategyFor ('Named tags) (Forced.Thunk builtin `In` NamedBoundCtx) = 'QuoteValue (StrategyFor ('Named tags) (Expr Builtin `In` NamedBoundCtx))
+  StrategyFor ('Unnamed tags) (Forced.Thunk builtin `In` ctx) = 'DescopeNaively (StrategyFor tags (D.Expr Builtin))
+  StrategyFor tags (Forced.BoundEnv builtin `In` ctx) = StrategyFor tags (ForcedValue builtin `In` ctx)
+  StrategyFor tags (Forced.DimensionedTensorValue builtin `In` ctx) = StrategyFor tags (ForcedValue builtin `In` ctx)
   -------------------
   -- Context setup --
   -------------------
@@ -467,9 +479,14 @@ instance
   where
   prettyUsing (e, _ctx) = prettyUsing @rest $ fmap descopeExprNaively e
 
--- Value
+-----------
+-- Value --
+-----------
 
-instance (PrettyUsing rest (D.Expr Builtin), PrintableBuiltin builtin) => PrettyUsing ('DescopeNaively rest) (Value builtin `In` ctx) where
+instance
+  (PrettyUsing rest (D.Expr Builtin), PrintableBuiltin builtin) =>
+  PrettyUsing ('DescopeNaively rest) (Value builtin `In` ctx)
+  where
   prettyUsing (e, _ctx) = prettyUsing @rest $ descopeValueNaively @builtin e
 
 instance
@@ -483,9 +500,6 @@ instance
   PrettyUsing ('DescopeNaively rest) (VBinder builtin `In` ctx)
   where
   prettyUsing (e, _ctx) = prettyUsing @rest $ fmap descopeValueNaively e
-
---------------------------------------------------------------------------------
--- Value
 
 instance
   ( PrettyUsing rest (Value builtin `In` ctx),
@@ -513,6 +527,55 @@ instance
   where
   prettyUsing (TensorValue _dims value, ctx) = prettyUsing @rest (value, ctx)
 
+-----------------
+-- ForcedValue --
+-----------------
+
+instance
+  (PrettyUsing rest (D.Expr Builtin), PrintableBuiltin builtin) =>
+  PrettyUsing ('DescopeNaively rest) (ForcedValue builtin `In` ctx)
+  where
+  prettyUsing (e, _ctx) = prettyUsing @rest $ descopeForcedValueNaively @builtin e
+
+instance
+  (PrettyUsing rest (D.Arg Builtin), PrintableBuiltin builtin) =>
+  PrettyUsing ('DescopeNaively rest) (ForcedArg builtin `In` ctx)
+  where
+  prettyUsing (e, _ctx) = prettyUsing @rest $ fmap descopeThunkNaively e
+
+instance
+  (PrettyUsing rest (D.Binder Builtin), PrintableBuiltin builtin) =>
+  PrettyUsing ('DescopeNaively rest) (ForcedBinder builtin `In` ctx)
+  where
+  prettyUsing (e, _ctx) = prettyUsing @rest $ fmap descopeThunkNaively e
+
+instance
+  ( PrettyUsing rest (ForcedValue builtin `In` ctx),
+    PrintableBuiltin builtin
+  ) =>
+  PrettyUsing rest (Forced.BoundEnv builtin `In` ctx)
+  where
+  prettyUsing (Forced.BoundEnv env, ctx) = prettyFlatList $ go env
+    where
+      go :: GenericBoundCtx (GenericBinder (), ForcedValue builtin) -> [Doc a]
+      go = \case
+        [] -> []
+        (binder, value) : rs -> do
+          let valueDoc = goEntry value
+          (pretty (nameOf binder) <+> "=" <+> valueDoc) : go rs
+
+      goEntry :: ForcedValue builtin -> Doc a
+      goEntry v = prettyUsing @rest (v, ctx)
+
+instance
+  ( PrettyUsing rest (ForcedValue builtin `In` ctx),
+    PrintableBuiltin builtin
+  ) =>
+  PrettyUsing rest (Forced.DimensionedTensorValue builtin `In` ctx)
+  where
+  prettyUsing (Forced.TensorValue _dims value, ctx) = prettyUsing @rest (value, ctx)
+
+--------------------------------------------------------------------------------
 -- Linear expression
 
 instance
@@ -655,8 +718,6 @@ instance
   where
   prettyUsing (e, ()) = prettyUsing @rest $ mapModuleDecls descopeDecl e
 
--- Value
-
 -- LinearExpr
 
 instance
@@ -758,6 +819,38 @@ instance
   where
   prettyUsing (e, ctx) = do
     let e' = unnormalise @(Value builtin) @(Expr Builtin) (Lv $ length ctx) e
+    prettyUsing @rest (e', ctx)
+
+instance
+  (PrettyUsing rest (Arg Builtin), ConvertableBuiltin builtin Builtin) =>
+  PrettyUsing ('QuoteValue rest) (ForcedArg builtin)
+  where
+  prettyUsing e =
+    prettyUsing @rest $
+      fmap (unnormalise @(Forced.Thunk builtin) @(Expr Builtin) 0) e
+
+instance
+  (PrettyUsing rest (Binder Builtin), ConvertableBuiltin builtin Builtin) =>
+  PrettyUsing ('QuoteValue rest) (ForcedBinder builtin)
+  where
+  prettyUsing e =
+    prettyUsing @rest $
+      fmap (unnormalise @(Forced.Thunk builtin) @(Expr Builtin) 0) e
+
+instance
+  (PrettyUsing rest (Expr Builtin `In` NamedBoundCtx), ConvertableBuiltin builtin Builtin) =>
+  PrettyUsing ('QuoteValue rest) (ForcedValue builtin `In` NamedBoundCtx)
+  where
+  prettyUsing (e, ctx) = do
+    let e' = unnormalise @(ForcedValue builtin) @(Expr Builtin) (Lv $ length ctx) e
+    prettyUsing @rest (e', ctx)
+
+instance
+  (PrettyUsing rest (Expr Builtin `In` NamedBoundCtx), ConvertableBuiltin builtin Builtin) =>
+  PrettyUsing ('QuoteValue rest) (Forced.Thunk builtin `In` NamedBoundCtx)
+  where
+  prettyUsing (e, ctx) = do
+    let e' = unnormalise @(Forced.Thunk builtin) @(Expr Builtin) (Lv $ length ctx) e
     prettyUsing @rest (e', ctx)
 
 instance
