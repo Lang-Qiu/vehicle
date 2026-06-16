@@ -49,7 +49,7 @@ normalise ::
   forall builtin m.
   (MonadNorm builtin m, MonadBoundContext (Type builtin) m, MonadFreeContext builtin m) =>
   Expr builtin ->
-  m (Value builtin)
+  m (ForcedValue builtin)
 normalise e = do
   boundCtx <- getBoundCtx (Proxy @(Type builtin))
   let boundEnv = boundContextToEnv boundCtx
@@ -61,7 +61,7 @@ normaliseInFreeCtx ::
   NamedBoundCtx ->
   BoundEnv builtin ->
   Expr builtin ->
-  m (Value builtin)
+  m (ForcedValue builtin)
 normaliseInFreeCtx freeCtx ctx boundEnv expr = do
   runFreeContextT freeCtx $ eval ctx boundEnv expr
 
@@ -71,16 +71,16 @@ normaliseInEmptyFreeEnv ::
   NamedBoundCtx ->
   BoundEnv builtin ->
   Expr builtin ->
-  m (Value builtin)
+  m (ForcedValue builtin)
 normaliseInEmptyFreeEnv ctx env expr =
   runFreshFreeContextT (Proxy @builtin) $ eval ctx env expr
 
 normaliseApp ::
   (MonadNorm builtin m, MonadFreeContext builtin m) =>
   NamedBoundCtx ->
-  Value builtin ->
-  Spine builtin ->
-  m (Value builtin)
+  ForcedValue builtin ->
+  ForcedSpine builtin ->
+  m (ForcedValue builtin)
 normaliseApp ctx fn spine = do
   evalApp ctx fn spine
 
@@ -88,27 +88,27 @@ normaliseAppInEmptyFreeEnv ::
   forall builtin m.
   (MonadNorm builtin m) =>
   NamedBoundCtx ->
-  Value builtin ->
-  Spine builtin ->
-  m (Value builtin)
+  ForcedValue builtin ->
+  ForcedSpine builtin ->
+  m (ForcedValue builtin)
 normaliseAppInEmptyFreeEnv ctx fn spine = do
   runFreshFreeContextT (Proxy @builtin) $ evalApp ctx fn spine
 
 normaliseClosureInCtx ::
   (MonadNorm builtin m, MonadFreeContext builtin m) =>
   NamedBoundCtx ->
-  VBinder builtin ->
+  ForcedBinder builtin ->
   Closure builtin ->
-  m (Value builtin)
+  m (ForcedValue builtin)
 normaliseClosureInCtx ctx binder (Closure env body) = do
   let newEnv = extendEnvWithBound (boundCtxLv ctx) binder env
   eval (nameOf binder : ctx) newEnv body
 
 normaliseClosure ::
   (MonadNorm builtin m, MonadFreeContext builtin m, MonadReadableNameContext m) =>
-  VBinder builtin ->
+  ForcedBinder builtin ->
   Closure builtin ->
-  m (Value builtin)
+  m (ForcedValue builtin)
 normaliseClosure binder closure = do
   ctx <- getNameContext
   normaliseClosureInCtx ctx binder closure
@@ -125,18 +125,30 @@ type MonadNorm builtin m =
 evalInEmptyEnv ::
   (MonadNorm builtin m, MonadFreeContext builtin m) =>
   Expr builtin ->
-  m (Value builtin)
+  m (ForcedValue builtin)
 evalInEmptyEnv = eval mempty emptyBoundEnv
+
+evalThunk ::
+  (MonadNorm builtin m) =>
+  NamedBoundCtx ->
+  Thunk builtin ->
+  m (ForcedValue builtin)
+evalThunk ctx = \case
+  Forced value -> return value
+  Unforced env expr -> eval ctx env expr
 
 evalRecordAcc ::
   (MonadNorm builtin m, MonadFreeContext builtin m) =>
-  VType builtin ->
-  Value builtin ->
+  NamedBoundCtx ->
+  ForcedType builtin ->
+  ForcedValue builtin ->
   FieldName ->
-  m (Value builtin)
-evalRecordAcc typ value field =
+  m (ForcedValue builtin)
+evalRecordAcc ctx typ value field =
   case value of
-    VRecord _typ fields -> return $ lookupRecordFieldS fields field
+    VRecord _typ fields -> do
+      let fieldThunk = lookupRecordFieldS fields field
+      evalThunk ctx fieldThunk
     _ -> return $ VRecordAcc typ value field []
 
 eval ::
@@ -144,40 +156,40 @@ eval ::
   NamedBoundCtx ->
   BoundEnv builtin ->
   Expr builtin ->
-  m (Value builtin)
-eval ctx boundEnv expr = do
-  showEntry ctx boundEnv expr
-  let recEval = eval ctx boundEnv
+  m (ForcedValue builtin)
+eval ctx env expr = do
+  showEntry ctx env expr
+  let recEval = eval ctx env
   result <- case expr of
     Hole {} -> resolutionError currentPass "Hole"
     Meta _ m -> return $ VMeta m []
     Universe _ u -> return $ VUniverse u
-    BoundVar _ v -> return $ lookupIxInEnv boundEnv v
-    FreeVar _ v -> lookupIdentValue v
+    BoundVar _ v -> return $ lookupIxInEnv env v
+    FreeVar _ v -> lookupIdentValue ctx v
     Builtin _ b -> return $ VBuiltin b []
     Lam _ binder body -> do
-      binder' <- traverse recEval binder
-      return $ VLam binder' (Closure boundEnv body)
+      let binder' = fmap (Unforced env) binder
+      return $ VLam binder' (Closure env body)
     Pi _ binder body -> do
-      binder' <- traverse recEval binder
-      return $ VPi binder' (Closure boundEnv body)
+      let binder' = fmap (Unforced env) binder
+      return $ VPi binder' (Closure env body)
     Let _ bound binder body -> do
       binder' <- traverse recEval binder
       boundNormExpr <- recEval bound
-      let newBoundEnv = extendEnvWithDefined boundNormExpr binder' boundEnv
-      eval ctx newBoundEnv body
+      let newEnv = extendEnvWithDefined boundNormExpr binder' env
+      eval ctx newEnv body
     App fun args -> do
       fun' <- recEval fun
-      args' <- traverse (traverse recEval) (NonEmpty.toList args)
+      let args' = fmap (fmap (Unforced env)) (NonEmpty.toList args)
       evalApp ctx fun' args'
     Record _p recordType fields -> do
       recordType' <- recEval recordType
-      fields' <- traverseRecordFields recEval fields
+      let fields' = mapRecordFields (Unforced env) fields
       return $ VRecord recordType' $ OMap.fromList fields'
     RecordProj _p recordType record field -> do
       record' <- recEval record
       recordType' <- recEval recordType
-      evalRecordAcc recordType' record' field
+      evalRecordAcc ctx recordType' record' field
 
   showExit ctx result
   return result
@@ -185,9 +197,9 @@ eval ctx boundEnv expr = do
 evalApp ::
   (MonadNorm builtin m, MonadFreeContext builtin m) =>
   NamedBoundCtx ->
-  Value builtin ->
-  Spine builtin ->
-  m (Value builtin)
+  ForcedValue builtin ->
+  ForcedSpine builtin ->
+  m (ForcedValue builtin)
 evalApp _ctx fun [] = return fun
 evalApp ctx fun args@(a : as) = do
   showApp ctx fun args
@@ -216,26 +228,26 @@ evalBuiltin ::
   (MonadNorm builtin m, MonadFreeContext builtin m) =>
   NamedBoundCtx ->
   builtin ->
-  Spine builtin ->
-  m (Value builtin)
+  ForcedSpine builtin ->
+  m (ForcedValue builtin)
 evalBuiltin ctx b spine
   | not (isTypeClassOp b) = case evalScheme b of
       Simple evalFn -> maybe (return $ VBuiltin b spine) evalFn (getExpr accessSpine spine)
       NonSimple evalFn -> maybe (return $ VBuiltin b spine) (evalFn ctx evalApp eval) (getExpr accessSpine spine)
       Derived ident -> do
-        value <- lookupIdentValue ident
+        value <- lookupIdentValue ctx ident
         evalApp ctx value spine
       None -> return $ VBuiltin b spine
   | otherwise = do
       (inst, remainingArgs) <- findInstanceArg b spine
       evalApp ctx inst remainingArgs
 
-lookupIdentValue :: forall builtin m. (MonadFreeContext builtin m) => Identifier -> m (Value builtin)
-lookupIdentValue ident = do
+lookupIdentValue :: forall builtin m. (MonadFreeContext builtin m) => NamedBoundCtx -> Identifier -> m (ForcedValue builtin)
+lookupIdentValue ctx ident = do
   decl <- getDeclEntry (Proxy @builtin) ident
-  return $ case decl of
-    DefFunction _ _ _ _ value -> value
-    _ -> VFreeVar ident []
+  case decl of
+    DefFunction _ _ _ _ value -> eval ctx emptyBoundEnv value
+    _ -> return $ VFreeVar ident []
 
 findInstanceArg :: (MonadLogger m, Show op) => op -> [GenericArg a] -> m (a, [GenericArg a])
 findInstanceArg op = \case
@@ -252,7 +264,7 @@ currentPass = "normalisation by evaluation"
 showEntry :: (MonadNorm builtin m) => NamedBoundCtx -> BoundEnv builtin -> Expr builtin -> m ()
 showEntry _ _ _ = return ()
 
-showExit :: (MonadNorm builtin m) => NamedBoundCtx -> Value builtin -> m ()
+showExit :: (MonadNorm builtin m) => NamedBoundCtx -> ForcedValue builtin -> m ()
 showExit _ _ = return ()
 
 {-
@@ -264,7 +276,7 @@ showEntry _ctx boundEnv expr = do
   incrCallDepth
   return ()
 
-showExit :: (MonadNorm builtin m) => NamedBoundCtx -> Value builtin -> m ()
+showExit :: (MonadNorm builtin m) => NamedBoundCtx -> ForcedValue builtin -> m ()
 showExit ctx result = do
   decrCallDepth
   -- logDebug MidDetail $ "nbe-exit" <+> prettyVerbose result
@@ -272,20 +284,20 @@ showExit ctx result = do
   return ()
 -}
 
-showApp :: (MonadNorm builtin m) => NamedBoundCtx -> Value builtin -> Spine builtin -> m ()
+showApp :: (MonadNorm builtin m) => NamedBoundCtx -> ForcedValue builtin -> ForcedSpine builtin -> m ()
 showApp _ _ _ = return ()
 
-showAppExit :: (MonadNorm builtin m) => NamedBoundCtx -> Value builtin -> m ()
+showAppExit :: (MonadNorm builtin m) => NamedBoundCtx -> ForcedValue builtin -> m ()
 showAppExit _ _ = return ()
 
 {-
-showApp :: (MonadNorm builtin m) => NamedBoundCtx -> Value builtin -> Spine builtin -> m ()
+showApp :: (MonadNorm builtin m) => NamedBoundCtx -> ForcedValue builtin -> ForcedSpine builtin -> m ()
 showApp _ctx fun spine = do
   logDebug MaxDetail $ "nbe-app:" <+> prettyVerbose fun <+> "@" <+> prettyVerbose spine
   incrCallDepth
   return ()
 
-showAppExit :: (MonadNorm builtin m) => NamedBoundCtx -> Value builtin -> m ()
+showAppExit :: (MonadNorm builtin m) => NamedBoundCtx -> ForcedValue builtin -> m ()
 showAppExit _ctx result = do
   decrCallDepth
   logDebug MaxDetail $ "nbe-app-exit:" <+> prettyVerbose result
@@ -295,8 +307,8 @@ showAppExit _ctx result = do
 visibilityError ::
   (HasCallStack, MonadNorm builtin m) =>
   NamedBoundCtx ->
-  Value builtin ->
-  VArg builtin ->
+  ForcedValue builtin ->
+  ForcedArg builtin ->
   m b
 visibilityError ctx fun arg = do
   let funDoc = prettyFriendly (WithContext fun ctx)

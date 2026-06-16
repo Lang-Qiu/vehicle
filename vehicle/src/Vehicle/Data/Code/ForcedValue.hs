@@ -1,14 +1,14 @@
 module Vehicle.Data.Code.ForcedValue
-  ( Value (..),
+  ( ForcedValue (..),
     Closure (..),
     Thunk (..),
-    VType,
-    VArg,
-    VBinder,
-    VTelescope,
-    VRecordFields,
-    VDims,
-    Spine,
+    ForcedType,
+    ForcedArg,
+    ForcedBinder,
+    ForcedTelescope,
+    ForcedRecordFields,
+    ForcedDims,
+    ForcedSpine,
     getNMeta,
     BoundEnv (..),
     lookupIxInEnv,
@@ -48,7 +48,7 @@ import Vehicle.Prelude
 -- Thunks
 
 data Thunk builtin
-  = Forced (Value builtin)
+  = Forced (ForcedValue builtin)
   | Unforced (BoundEnv builtin) (Expr builtin)
   deriving (Show, Generic, Eq, Ord)
 
@@ -61,32 +61,32 @@ data Closure builtin = Closure (BoundEnv builtin) (Expr builtin)
 
 -- | A normalised expression. Internal invariant is that it should always be
 -- well-typed.
-data Value builtin
+data ForcedValue builtin
   = VUniverse !UniverseLevel
-  | VMeta !MetaID !(Spine builtin)
-  | VFreeVar !Identifier !(Spine builtin)
-  | VBoundVar !Lv !(Spine builtin)
-  | VBuiltin !builtin !(Spine builtin)
-  | VLam !(VBinder builtin) !(Closure builtin)
-  | VPi !(VBinder builtin) !(Closure builtin)
-  | VRecord (VType builtin) !(VRecordFields builtin)
-  | VRecordAcc !(VType builtin) !(Value builtin) !FieldName !(Spine builtin)
+  | VMeta !MetaID !(ForcedSpine builtin)
+  | VFreeVar !Identifier !(ForcedSpine builtin)
+  | VBoundVar !Lv !(ForcedSpine builtin)
+  | VBuiltin !builtin !(ForcedSpine builtin)
+  | VLam !(ForcedBinder builtin) !(Closure builtin)
+  | VPi !(ForcedBinder builtin) !(Closure builtin)
+  | VRecord (ForcedType builtin) !(ForcedRecordFields builtin)
+  | VRecordAcc !(ForcedType builtin) !(ForcedValue builtin) !FieldName !(ForcedSpine builtin)
   deriving (Show, Generic, Eq, Ord)
 
-type VType builtin = Value builtin
+type ForcedType builtin = ForcedValue builtin
 
-type VArg builtin = GenericArg (Thunk builtin)
+type ForcedArg builtin = GenericArg (Thunk builtin)
 
-type VBinder builtin = GenericBinder (Thunk builtin)
+type ForcedBinder builtin = GenericBinder (Thunk builtin)
 
-type VTelescope builtin = GenericTelescope (Thunk builtin)
+type ForcedTelescope builtin = GenericTelescope (Thunk builtin)
 
-type VRecordFields builtin = OMap FieldName (Thunk builtin)
+type ForcedRecordFields builtin = OMap FieldName (Thunk builtin)
 
-type VDims builtin = Value builtin
+type ForcedDims builtin = ForcedValue builtin
 
 -- | A list of arguments for an application that cannot be normalised.
-type Spine builtin = [VArg builtin]
+type ForcedSpine builtin = [ForcedArg builtin]
 
 ----------------------------------------------------------------------------
 -- Bound environments
@@ -94,7 +94,7 @@ type Spine builtin = [VArg builtin]
 -- | The information stored for each variable in the environment. We choose
 -- to store the binder as it's a convenient mechanism for passing through
 -- name, relevance for pretty printing and debugging.
-type EnvEntry builtin = Value builtin
+type EnvEntry builtin = ForcedValue builtin
 
 unbound :: Lv -> EnvEntry builtin
 unbound lv = VBoundVar lv []
@@ -107,7 +107,7 @@ newtype BoundEnv builtin = BoundEnv
 emptyBoundEnv :: BoundEnv builtin
 emptyBoundEnv = BoundEnv mempty
 
-lookupIxInEnv :: BoundEnv builtin -> Ix -> Value builtin
+lookupIxInEnv :: BoundEnv builtin -> Ix -> ForcedValue builtin
 lookupIxInEnv (BoundEnv env) i = snd $ lookupIxInBoundCtx i env
 
 -- | Note that the `ctxSize` must come from the current context and not a
@@ -122,7 +122,7 @@ extendEnvWithBound ctxSize binder (BoundEnv env) =
   BoundEnv $ (void binder, unbound ctxSize) : env
 
 extendEnvWithDefined ::
-  Value builtin ->
+  ForcedValue builtin ->
   GenericBinder expr ->
   BoundEnv builtin ->
   BoundEnv builtin
@@ -143,10 +143,10 @@ boundEnvToCtx :: BoundEnv builtin -> NamedBoundCtx
 boundEnvToCtx (BoundEnv env) = toNamedBoundCtx (fmap fst env)
 
 -- | Converts an environment to set of values suitable for printing
-cheatEnvToValues :: BoundEnv builtin -> GenericBoundCtx (Value builtin)
+cheatEnvToValues :: BoundEnv builtin -> GenericBoundCtx (ForcedValue builtin)
 cheatEnvToValues (BoundEnv env) = fmap entryToValue env
   where
-    entryToValue :: (GenericBinder (), EnvEntry builtin) -> Value builtin
+    entryToValue :: (GenericBinder (), EnvEntry builtin) -> ForcedValue builtin
     entryToValue (binder, value) = do
       let ident = stdlibIdentifier (fromMaybe "_" (nameOf binder) <> " =")
       let arg = explicit $ Forced value
@@ -155,16 +155,16 @@ cheatEnvToValues (BoundEnv env) = fmap entryToValue env
 ----------------------------------------------------------------------------
 -- Free environments
 
-traverseEnv_ :: (Monad m) => (Value builtin -> m ()) -> BoundEnv builtin -> m ()
+traverseEnv_ :: (Monad m) => (ForcedValue builtin -> m ()) -> BoundEnv builtin -> m ()
 traverseEnv_ f (BoundEnv env) = traverse_ (\(_, v) -> f v) env
 
-traverseEnv :: (Monad m) => (Value builtin -> m (Value builtin)) -> BoundEnv builtin -> m (BoundEnv builtin)
+traverseEnv :: (Monad m) => (ForcedValue builtin -> m (ForcedValue builtin)) -> BoundEnv builtin -> m (BoundEnv builtin)
 traverseEnv f (BoundEnv env) = BoundEnv <$> traverse (\(u, v) -> (u,) <$> f v) env
 
 -----------------------------------------------------------------------------
 -- Patterns
 
-getNMeta :: Value builtin -> Maybe MetaID
+getNMeta :: ForcedValue builtin -> Maybe MetaID
 getNMeta (VMeta m _) = Just m
 getNMeta _ = Nothing
 
@@ -174,7 +174,7 @@ getNMeta _ = Nothing
 -- | A pair of an unnormalised and normalised expression.
 data GluedExpr builtin = Glued
   { unnormalised :: Expr builtin,
-    normalised :: Value builtin
+    normalised :: ForcedValue builtin
   }
   deriving (Show, Generic)
 
@@ -190,15 +190,15 @@ type GluedType builtin = GluedExpr builtin
 -- type-classes over tensor values with a given dimension. Hence we need
 -- to wrap them in this ugly type-class that stores the dimensions internally.
 data DimensionedTensorValue builtin = TensorValue
-  { tensorValueDims :: VDims builtin,
-    tensorValue :: Value builtin
+  { tensorValueDims :: ForcedDims builtin,
+    tensorValue :: ForcedValue builtin
   }
   deriving (Show, Eq, Ord)
 
 -----------------------------------------------------------------------------
 -- Instances
 
-instance HasBuiltinConstructor Value Thunk where
+instance HasBuiltinConstructor ForcedValue Thunk where
   accessBuiltinC =
     Access
       { getExpr = \case
@@ -208,7 +208,7 @@ instance HasBuiltinConstructor Value Thunk where
       }
   exprToArg = Forced
 
-instance HasLambdaConstructor Value Thunk Closure where
+instance HasLambdaConstructor ForcedValue Thunk Closure where
   accessForcedLamC =
     Access
       { getExpr = \case
