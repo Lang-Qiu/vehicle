@@ -550,21 +550,21 @@ instance
   prettyUsing (e, _ctx) = prettyUsing @rest $ fmap descopeThunkNaively e
 
 instance
-  ( PrettyUsing rest (ForcedValue builtin `In` ctx),
+  ( PrettyUsing rest (Forced.Thunk builtin `In` ctx),
     PrintableBuiltin builtin
   ) =>
   PrettyUsing rest (Forced.BoundEnv builtin `In` ctx)
   where
   prettyUsing (Forced.BoundEnv env, ctx) = prettyFlatList $ go env
     where
-      go :: GenericBoundCtx (GenericBinder (), ForcedValue builtin) -> [Doc a]
+      go :: GenericBoundCtx (GenericBinder (), Forced.Thunk builtin) -> [Doc a]
       go = \case
         [] -> []
         (binder, value) : rs -> do
           let valueDoc = goEntry value
           (pretty (nameOf binder) <+> "=" <+> valueDoc) : go rs
 
-      goEntry :: ForcedValue builtin -> Doc a
+      goEntry :: Forced.Thunk builtin -> Doc a
       goEntry v = prettyUsing @rest (v, ctx)
 
 instance

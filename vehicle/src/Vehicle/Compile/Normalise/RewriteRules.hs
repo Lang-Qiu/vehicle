@@ -1,3 +1,5 @@
+module Vehicle.Compile.Normalise.RewriteRules where
+
 {-
 
 -- | An optimised evaluation procedure for `At` that attempts to minimise the

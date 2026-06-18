@@ -1,6 +1,7 @@
 module Vehicle.Data.Code.ForcedValue
   ( ForcedValue (..),
     Closure (..),
+    extendClosure,
     Thunk (..),
     ForcedType,
     ForcedArg,
@@ -56,6 +57,9 @@ data Thunk builtin
 data Closure builtin = Closure (BoundEnv builtin) (Expr builtin)
   deriving (Show, Generic, Eq, Ord)
 
+extendClosure :: Closure builtin -> ForcedBinder builtin -> Thunk builtin -> Thunk builtin
+extendClosure (Closure env expr) binder value = Unforced (extendEnvWithDefined value binder env) expr
+
 -----------------------------------------------------------------------------
 -- Normalised expressions
 
@@ -69,8 +73,8 @@ data ForcedValue builtin
   | VBuiltin !builtin !(ForcedSpine builtin)
   | VLam !(ForcedBinder builtin) !(Closure builtin)
   | VPi !(ForcedBinder builtin) !(Closure builtin)
-  | VRecord (ForcedType builtin) !(ForcedRecordFields builtin)
-  | VRecordAcc !(ForcedType builtin) !(ForcedValue builtin) !FieldName !(ForcedSpine builtin)
+  | VRecord (Thunk builtin) !(ForcedRecordFields builtin)
+  | VRecordAcc !(Thunk builtin) !(ForcedValue builtin) !FieldName !(ForcedSpine builtin)
   deriving (Show, Generic, Eq, Ord)
 
 type ForcedType builtin = ForcedValue builtin
@@ -94,10 +98,10 @@ type ForcedSpine builtin = [ForcedArg builtin]
 -- | The information stored for each variable in the environment. We choose
 -- to store the binder as it's a convenient mechanism for passing through
 -- name, relevance for pretty printing and debugging.
-type EnvEntry builtin = ForcedValue builtin
+type EnvEntry builtin = Thunk builtin
 
 unbound :: Lv -> EnvEntry builtin
-unbound lv = VBoundVar lv []
+unbound lv = Forced $ VBoundVar lv []
 
 newtype BoundEnv builtin = BoundEnv
   { unBoundEnv :: GenericBoundCtx (GenericBinder (), EnvEntry builtin)
@@ -107,7 +111,7 @@ newtype BoundEnv builtin = BoundEnv
 emptyBoundEnv :: BoundEnv builtin
 emptyBoundEnv = BoundEnv mempty
 
-lookupIxInEnv :: BoundEnv builtin -> Ix -> ForcedValue builtin
+lookupIxInEnv :: BoundEnv builtin -> Ix -> Thunk builtin
 lookupIxInEnv (BoundEnv env) i = snd $ lookupIxInBoundCtx i env
 
 -- | Note that the `ctxSize` must come from the current context and not a
@@ -122,7 +126,7 @@ extendEnvWithBound ctxSize binder (BoundEnv env) =
   BoundEnv $ (void binder, unbound ctxSize) : env
 
 extendEnvWithDefined ::
-  ForcedValue builtin ->
+  Thunk builtin ->
   GenericBinder expr ->
   BoundEnv builtin ->
   BoundEnv builtin
@@ -149,16 +153,16 @@ cheatEnvToValues (BoundEnv env) = fmap entryToValue env
     entryToValue :: (GenericBinder (), EnvEntry builtin) -> ForcedValue builtin
     entryToValue (binder, value) = do
       let ident = stdlibIdentifier (fromMaybe "_" (nameOf binder) <> " =")
-      let arg = explicit $ Forced value
+      let arg = explicit value
       VFreeVar ident [arg]
 
 ----------------------------------------------------------------------------
 -- Free environments
 
-traverseEnv_ :: (Monad m) => (ForcedValue builtin -> m ()) -> BoundEnv builtin -> m ()
+traverseEnv_ :: (Monad m) => (Thunk builtin -> m ()) -> BoundEnv builtin -> m ()
 traverseEnv_ f (BoundEnv env) = traverse_ (\(_, v) -> f v) env
 
-traverseEnv :: (Monad m) => (ForcedValue builtin -> m (ForcedValue builtin)) -> BoundEnv builtin -> m (BoundEnv builtin)
+traverseEnv :: (Monad m) => (Thunk builtin -> m (Thunk builtin)) -> BoundEnv builtin -> m (BoundEnv builtin)
 traverseEnv f (BoundEnv env) = BoundEnv <$> traverse (\(u, v) -> (u,) <$> f v) env
 
 -----------------------------------------------------------------------------

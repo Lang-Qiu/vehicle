@@ -1,19 +1,18 @@
 module Vehicle.Compile.Normalise.BuiltinForced where
 
 import Control.Applicative ((<|>))
-import Control.Monad.Error.Class (MonadError (..))
-import Data.Maybe (fromMaybe, isJust)
-import Data.Ratio (denominator, numerator)
+import Data.Maybe (isJust)
+import Data.Ratio
 import Vehicle.Compile.Normalise.Quote (Quote (..))
 import Vehicle.Compile.Prelude
-import Vehicle.Data.Builtin.Core
+import Vehicle.Data.Builtin.Core.BasicOperations (ComparisonOp, comparisonOp)
 import Vehicle.Data.Builtin.Interface
 import Vehicle.Data.Builtin.Interface.Blocked
 import Vehicle.Data.Builtin.Interface.Print (PrintableBuiltin)
 import Vehicle.Data.Code.ForcedValue
 import Vehicle.Data.Code.Interface
 import Vehicle.Data.Real (ExtendedRational (..))
-import Vehicle.Data.Tensor (Tensor, TensorShape, at, extendTensor, foldTensor, mapTensor, stack, unstack, zipWithTensor, pattern ConstantTensor, pattern ZeroDimTensor)
+import Vehicle.Data.Tensor
 import Vehicle.Data.Variable.Bound.Context.Name
 
 -- Okay so the important thing to remember about this module is that we have
@@ -72,7 +71,7 @@ class (PrintableBuiltin builtin) => NormalisableBuiltin builtin where
   evalScheme ::
     ( MonadLogger m,
       Quote (expr builtin) (Expr builtin),
-      NormalisableExpr expr thunk,
+      NormalisableExpr expr thunk builtin m,
       HasBuiltinConstructor expr thunk,
       HasLambdaConstructor expr thunk Closure
     ) =>
@@ -82,21 +81,53 @@ class (PrintableBuiltin builtin) => NormalisableBuiltin builtin where
   isTypeClassOp :: builtin -> Bool
   isCast :: (MonadLogger m) => Provenance -> builtin -> Maybe ([GenericArg (Expr builtin)] -> m (Expr builtin))
 
-class NormalisableExpr expr thunk where
-  force :: thunk builtin -> expr builtin
+class (Monad m) => NormalisableExpr expr thunk builtin m where
+  force :: thunk builtin -> m (expr builtin)
 
-instance NormalisableExpr ForcedValue ForcedValue where
-  force = id
+instance (Monad m) => NormalisableExpr ForcedValue ForcedValue builtin m where
+  force = return
 
-instance NormalisableExpr Expr Expr where
-  force = id
+instance (Monad m) => NormalisableExpr Expr Expr builtin m where
+  force = return
+
+type TensorOpEvalData expr thunk args builtin =
+  ( Accessor (expr builtin) (args (thunk builtin)),
+    expr builtin -- The element type
+  )
+
+class HasLiftableTensorOperations expr thunk builtin where
+  liftableTensorOp1s :: [TensorOpEvalData expr thunk TensorOp1Args builtin]
+  liftableTensorOp2s :: [TensorOpEvalData expr thunk TensorOp2Args builtin]
+
+data TensorLiteralAccessor expr builtin
+  = forall a. (Eq a) => Wrapper (Accessor (expr builtin) (Tensor a))
+
+class HasTensorLiterals expr builtin where
+  tensorLiterals :: [TensorLiteralAccessor expr builtin]
+
+{-
+tryTensorLiterals ::
+  HasTensorLiterals expr builtin =>
+  (Accessor (expr builtin) (Tensor a) -> Maybe b) ->
+  expr builtin ->
+  Maybe b
+tryTensorLiterals f = go tensorLiterals
+  where
+    go :: [TensorLiteralAccessor expr builtin] -> Maybe a
+    go = \case
+      Wrapper accessor : prims ->
+        case f accessor of
+          Just xss -> Just $ mkExpr $ stack elemDims xss
+          Nothing -> Nothing
+      [] -> Nothing
+-}
 
 --------------------------------------------------------------------------------
 -- Evaluation
 
 type EvalSimple expr thunk args builtin m =
   ( HasBuiltinConstructor expr thunk,
-    NormalisableExpr expr thunk
+    NormalisableExpr expr thunk builtin m
   ) =>
   args (thunk builtin) ->
   m (BuiltinEvaluationResult expr thunk builtin)
@@ -107,14 +138,14 @@ type EvalSimplePartial expr thunk args builtin m =
 
 evalTensorOp1 ::
   forall expr thunk builtin a m.
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasTensorExpr expr thunk builtin, Eq a) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk builtin m, HasTensorExpr expr thunk builtin, Eq a) =>
   Accessor (expr builtin) (TensorOp1Args (thunk builtin)) ->
   Accessor (expr builtin) (Tensor a) ->
   (a -> a) ->
   EvalSimple expr thunk TensorOp1Args builtin m
 evalTensorOp1 accessOp accessLit op (TensorOp1Args vds vxs) = do
-  let ds' = force vds
-  let xs' = force vxs
+  ds' <- force vds
+  xs' <- force vxs
   case (ds', xs') of
     (_ds, getExpr accessLit -> Just t) ->
       return $ FullyEvaluated $ mkExpr accessLit $ mapTensor op t
@@ -129,7 +160,7 @@ evalTensorOp1 accessOp accessLit op (TensorOp1Args vds vxs) = do
 
 evalTensorOp2 ::
   forall expr thunk builtin a m.
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasTensorExpr expr thunk builtin, Eq a) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk builtin m, HasTensorExpr expr thunk builtin, Eq a) =>
   Accessor (expr builtin) (TensorOp2Args (thunk builtin)) ->
   Accessor (expr builtin) (Tensor a) ->
   (a -> a -> a) ->
@@ -143,7 +174,7 @@ evalTensorOp2 accessOp2 accessLit =
 
 evalHeteroTensorOp2 ::
   forall expr thunk builtin a b m.
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasTensorExpr expr thunk builtin, Eq a, Eq b) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk builtin m, HasTensorExpr expr thunk builtin, Eq a, Eq b) =>
   Accessor (expr builtin) (TensorOp2Args (thunk builtin)) ->
   Accessor (expr builtin) (Tensor a) ->
   Accessor (expr builtin) (Tensor b) ->
@@ -154,9 +185,9 @@ evalHeteroTensorOp2 ::
   Maybe a ->
   EvalSimple expr thunk TensorOp2Args builtin m
 evalHeteroTensorOp2 accessOp2 inputLit outputLit op leftUnit rightUnit leftZero rightZero (TensorOp2Args vds vxs vys) = do
-  let fds = force @expr vds
-  let fxs = force @expr vxs
-  let fys = force @expr vys
+  fds <- force @expr vds
+  fxs <- force @expr vxs
+  fys <- force @expr vys
   case (fds, fxs, fys) of
     (_ds, getExpr inputLit -> Just xs, getExpr inputLit -> Just ys) -> do
       return $ FullyEvaluated $ mkExpr outputLit $ zipWithTensor op xs ys
@@ -174,19 +205,21 @@ evalHeteroTensorOp2 accessOp2 inputLit outputLit op leftUnit rightUnit leftZero 
     (IDimCons _ ds, getExpr accessStackTensor -> Just xs, getExpr accessStackTensor -> Just ys) -> do
       let newElements = zipWith (evalFull ds) (stackElements xs) (stackElements ys)
       return $ PartiallyEvaluated $ exprToArg $ mkExpr accessStackTensor $ xs {stackElements = newElements}
-    _
-      | isJust leftUnit && leftUnit == getConstValue fxs ->
-          return $ PartiallyEvaluated $ exprToArg fys
-    _
-      | isJust rightUnit && rightUnit == getConstValue fys ->
-          return $ PartiallyEvaluated $ exprToArg fxs
-    _
-      | isJust leftZero && leftZero == getConstValue fxs ->
-          return $ PartiallyEvaluated $ exprToArg fxs
-    _
-      | isJust rightZero && rightZero == getConstValue fys ->
-          return $ PartiallyEvaluated $ exprToArg fys
-    _ -> return $ Unevaluable [fds, fxs, fys]
+    _ -> do
+      maybeLeftConst <- getConstValue fxs
+      maybeRightConst <- getConstValue fys
+      if isJust leftUnit && leftUnit == maybeLeftConst
+        then return $ PartiallyEvaluated $ exprToArg fys
+        else
+          if isJust rightUnit && rightUnit == maybeRightConst
+            then return $ PartiallyEvaluated $ exprToArg fxs
+            else
+              if isJust leftZero && leftZero == maybeLeftConst
+                then return $ PartiallyEvaluated $ exprToArg fxs
+                else
+                  if isJust rightZero && rightZero == maybeRightConst
+                    then return $ PartiallyEvaluated $ exprToArg fys
+                    else return $ Unevaluable [fds, fxs, fys]
   where
     evalFull :: thunk builtin -> thunk builtin -> thunk builtin -> thunk builtin
     evalFull d x y = exprToArg $ mkExpr accessOp2 $ TensorOp2Args d x y
@@ -194,15 +227,17 @@ evalHeteroTensorOp2 accessOp2 inputLit outputLit op leftUnit rightUnit leftZero 
     unstackExpr :: Tensor a -> [thunk builtin]
     unstackExpr xs = exprToArg . mkExpr inputLit <$> unstack xs
 
-    getConstValue :: expr builtin -> Maybe a
+    getConstValue :: expr builtin -> m (Maybe a)
     getConstValue = \case
-      (getExpr inputLit -> Just (ConstantTensor _ v)) -> Just v
-      (getExpr accessConstTensor -> Just constTensor) -> getConstValue (force $ constValue constTensor)
-      _ -> Nothing
+      (getExpr inputLit -> Just (ConstantTensor _ v)) -> return $ Just v
+      (getExpr accessConstTensor -> Just constTensor) -> do
+        forcedValue <- force $ constValue constTensor
+        getConstValue forcedValue
+      _ -> return Nothing
 
 evalReduceTensor ::
   forall expr thunk builtin a m.
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasTensorExpr expr thunk builtin, PrintableBuiltin builtin) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk builtin m, HasTensorExpr expr thunk builtin, PrintableBuiltin builtin) =>
   Accessor (expr builtin) (TensorReductionArgs (thunk builtin)) ->
   Accessor (expr builtin) (Tensor a) ->
   Accessor (expr builtin) (TensorOp2Args (thunk builtin)) ->
@@ -210,8 +245,8 @@ evalReduceTensor ::
   a ->
   EvalSimple expr thunk TensorReductionArgs builtin m
 evalReduceTensor accessReductionOp accessLit accessOp2 op2 unit (TensorReductionArgs vds vxs) = do
-  let fds = force @expr vds
-  let fxs = force @expr vxs
+  fds <- force @expr vds
+  fxs <- force @expr vxs
   return $ case (fds, fxs) of
     (_, getExpr accessLit -> Just xs) ->
       FullyEvaluated $ mkExpr accessLit $ foldTensor op2 unit xs
@@ -273,16 +308,15 @@ evalImplies (TensorOp2Args ds xs ys) = do
 
 evalReduceAndTensor ::
   forall m expr thunk builtin.
-  (MonadNormBuiltin m, PrintableBuiltin builtin, Quote (expr builtin) (Expr builtin), HasLambdaConstructor expr thunk Closure, HasBuiltinConstructor expr thunk, NormalisableBuiltin builtin, BuiltinHasNatType builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin, BuiltinHasTensors builtin, BuiltinHasListLiterals builtin, BuiltinHasNatLiterals builtin, BuiltinHasBoolLiterals builtin, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin) =>
-  NamedBoundCtx ->
+  (MonadNormBuiltin m, Quote (expr builtin) (Expr builtin), HasLambdaConstructor expr thunk Closure, HasBuiltinConstructor expr thunk, NormalisableBuiltin builtin, BuiltinHasNatType builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin, BuiltinHasTensors builtin, BuiltinHasListLiterals builtin, BuiltinHasNatLiterals builtin, BuiltinHasBoolLiterals builtin, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin) =>
   EvalSimple expr thunk TensorReductionArgs builtin m
-evalReduceAndTensor ctx (TensorReductionArgs dims tensor) = do
-  let forcedTensor = force tensor
+evalReduceAndTensor (TensorReductionArgs dims tensor) = do
+  forcedTensor <- force @expr tensor
   case getExpr accessAndTensor forcedTensor of
     Just (TensorOp2Args ds xs ys) -> do
-      xs' <- exprToArg <$> evalReduceAndTensor ctx xs
-      ys' <- exprToArg <$> evalReduceAndTensor ctx ys
-      return $ mkExpr accessAndTensor (TensorOp2Args ds xs' ys')
+      let xs' = exprToArg $ mkExpr accessReduceAnd (TensorReductionArgs dims xs)
+      let ys' = exprToArg $ mkExpr accessReduceAnd (TensorReductionArgs dims ys)
+      return $ PartiallyEvaluated $ exprToArg $ mkExpr accessAndTensor (TensorOp2Args ds xs' ys')
     _ -> unoptimisedEvalReduceAndTensor (TensorReductionArgs dims (exprToArg forcedTensor))
 
 unoptimisedEvalReduceAndTensor ::
@@ -302,11 +336,11 @@ evalReduceOrTensor = evalReduceTensor accessReduceOr accessBoolTensorLiteral acc
 
 evalIf :: forall m expr thunk builtin. (MonadNormBuiltin m, HasBoolExpr expr thunk builtin) => EvalSimple expr thunk IfArgs builtin m
 evalIf (IfArgs _t c e1 e2) = do
-  let fc = force @expr c
-  return $ case fc of
-    IBoolLiteral True -> force e1
-    IBoolLiteral False -> force e2
-    _ -> Unevaluable [fc]
+  fc <- force @expr c
+  case fc of
+    IBoolLiteral True -> return $ PartiallyEvaluated e1
+    IBoolLiteral False -> return $ PartiallyEvaluated e2
+    _ -> return $ Unevaluable [fc]
 
 -----------------------------------------------------------------------------
 -- Index
@@ -317,8 +351,8 @@ evalCompareIndex ::
   ComparisonOp ->
   EvalSimple expr thunk IndexComparisonArgs builtin m
 evalCompareIndex op (IndexComparisonArgs _ _ v1 v2) = do
-  let v1' = force @expr v1
-  let v2' = force @expr v2
+  v1' <- force @expr v1
+  v2' <- force @expr v2
   case (v1', v2') of
     (IIndexLiteral x _, IIndexLiteral y _) ->
       return $ FullyEvaluated $ IBoolLiteral (comparisonOp op x y)
@@ -329,36 +363,36 @@ evalCompareIndex op (IndexComparisonArgs _ _ v1 v2) = do
 
 evalNatOp2 ::
   forall m expr thunk builtin.
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasNatExpr expr thunk builtin) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk builtin m, HasNatExpr expr thunk builtin) =>
   (Int -> Int -> Int) ->
   EvalSimple expr thunk Op2Args builtin m
 evalNatOp2 f (Op2Args vx vy) = do
-  let fx = force @expr @thunk vx
-  let fy = force @expr @thunk vy
+  fx <- force @expr @thunk vx
+  fy <- force @expr @thunk vy
   case (fx, fy) of
     (INatLiteral x, INatLiteral y) -> return $ FullyEvaluated $ INatLiteral (f x y)
     _ -> return $ Unevaluable [fx, fy]
 
 evalAddNat ::
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasNatExpr expr thunk builtin) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk builtin m, HasNatExpr expr thunk builtin) =>
   EvalSimple expr thunk Op2Args builtin m
 evalAddNat = evalNatOp2 (+)
 
 evalMulNat ::
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasNatExpr expr thunk builtin) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk builtin m, HasNatExpr expr thunk builtin) =>
   EvalSimple expr thunk Op2Args builtin m
 evalMulNat = evalNatOp2 (*)
 
 evalCompareNat ::
   forall m expr thunk builtin.
-  (MonadNormBuiltin m, NormalisableExpr expr thunk, HasBoolExpr expr thunk builtin, HasNatExpr expr thunk builtin) =>
+  (MonadNormBuiltin m, HasBuiltinConstructor expr thunk, NormalisableExpr expr thunk builtin m, HasBoolExpr expr thunk builtin, HasNatExpr expr thunk builtin) =>
   ComparisonOp ->
   EvalSimple expr thunk Op2Args builtin m
 evalCompareNat op (Op2Args vx vy) = do
-  let fx = force @expr vx
-  let fy = force @expr vy
+  fx <- force @expr vx
+  fy <- force @expr vy
   case (fx, fy) of
-    (INatLiteral x, INatLiteral y) -> return $ IBoolLiteral (comparisonOp op x y)
+    (INatLiteral x, INatLiteral y) -> return $ FullyEvaluated $ IBoolLiteral (comparisonOp op x y)
     _ -> return $ Unevaluable [fx, fy]
 
 -----------------------------------------------------------------------------
@@ -366,7 +400,7 @@ evalCompareNat op (Op2Args vx vy) = do
 
 evalMapList ::
   forall expr thunk builtin m.
-  (MonadLogger m, NormalisableExpr expr thunk, BuiltinHasListLiterals builtin) =>
+  (MonadLogger m, HasBuiltinConstructor expr thunk, NormalisableExpr expr thunk builtin m, BuiltinHasListLiterals builtin) =>
   NamedBoundCtx ->
   EvalApp expr thunk builtin m ->
   Eval expr builtin m ->
@@ -376,7 +410,7 @@ evalMapList ctx evalApp eval (MapListArgs a b f xs) = evalList xs
   where
     evalList :: thunk builtin -> m (expr builtin)
     evalList vxs = do
-      let fxs = force vxs
+      fxs <- force vxs
       case fxs of
         INil _ -> return $ INil b
         ICons _ v vs -> do
@@ -390,7 +424,7 @@ evalMapList ctx evalApp eval (MapListArgs a b f xs) = evalList xs
 
 evalFoldList ::
   forall m expr thunk builtin.
-  (MonadLogger m, BuiltinHasListLiterals builtin) =>
+  (MonadLogger m, HasBuiltinConstructor expr thunk, NormalisableExpr expr thunk builtin m, BuiltinHasListLiterals builtin) =>
   NamedBoundCtx ->
   EvalApp expr thunk builtin m ->
   Eval expr builtin m ->
@@ -400,9 +434,9 @@ evalFoldList ctx evalApp eval (FoldListArgs a b f e xs) = evalList xs
   where
     evalList :: thunk builtin -> m (expr builtin)
     evalList vxs = do
-      let fxs = force vxs
+      fxs <- force vxs
       case fxs of
-        INil _ -> return $ force e
+        INil _ -> force e
         ICons _ v vs -> do
           r <- exprToArg <$> evalFoldList ctx evalApp eval (recArgs vs)
           evalApp ctx f [explicit v, explicit r]
@@ -443,8 +477,8 @@ evalMaxRatTensor = evalTensorOp2 accessMaxRatTensor accessRatTensorLiteral max N
 
 evalPowRatTensor :: forall expr thunk builtin m. (MonadNormBuiltin m, HasRatExpr expr thunk builtin) => EvalSimple expr thunk TensorOp2Args builtin m
 evalPowRatTensor (TensorOp2Args _ xs e) = do
-  let xs' = force @expr xs
-  let e' = force @expr e
+  xs' <- force @expr xs
+  e' <- force @expr e
   case (xs', e') of
     (IRatTensor t, IRatLiteral (Finite n))
       -- We can only evaluate this if the exponent is an integer
@@ -469,7 +503,7 @@ evalCompareRatTensorPointwise ::
   EvalSimple expr thunk TensorOp2Args builtin m
 evalCompareRatTensorPointwise op =
   evalHeteroTensorOp2
-    (mkExpr accessCompareRatTensorPointwiseBuiltin op)
+    (applyAccessor accessCompareRatTensorPointwise op)
     accessRatTensorLiteral
     accessBoolTensorLiteral
     (comparisonOp op)
@@ -486,48 +520,17 @@ evalAtVector ::
   (MonadNormBuiltin m, BuiltinHasIndexLiterals builtin, HasVectorExpr expr thunk builtin) =>
   EvalSimple expr thunk AtVectorArgs builtin m
 evalAtVector (AtVectorArgs _t _d vector index) = do
-  let vector' = force @expr vector
-  let index' = force @expr index
+  vector' <- force @expr vector
+  index' <- force @expr index
   case (vector', index') of
-    (IVecLiteral _t _d xs, IIndexLiteral i _) ->
-      return $ PartiallyEvaluated $ force $ xs !! i
+    (IVecLiteral _t _d xs, IIndexLiteral i _) -> do
+      return $ PartiallyEvaluated (xs !! i)
     _ -> return $ Unevaluable [vector', index']
 
 -----------------------------------------------------------------------------
 -- Generic tensor operations
 -----------------------------------------------------------------------------
 
-type TensorOpEvalData expr thunk args builtin =
-  ( Accessor (expr builtin) (args (thunk builtin)),
-    expr builtin -- The element type
-  )
-
-class HasLiftableTensorOperations expr thunk builtin where
-  liftableTensorOp1s :: [TensorOpEvalData expr thunk TensorOp1Args builtin]
-  liftableTensorOp2s :: [TensorOpEvalData expr thunk TensorOp2Args builtin]
-
-data TensorLiteralAccessor expr builtin
-  = forall a. (Eq a) => Wrapper (Accessor (expr builtin) (Tensor a))
-
-class HasTensorLiterals expr builtin where
-  tensorLiterals :: [TensorLiteralAccessor expr builtin]
-
-{-
-tryTensorLiterals ::
-  HasTensorLiterals expr builtin =>
-  (Accessor (expr builtin) (Tensor a) -> Maybe b) ->
-  expr builtin ->
-  Maybe b
-tryTensorLiterals f = go tensorLiterals
-  where
-    go :: [TensorLiteralAccessor expr builtin] -> Maybe a
-    go = \case
-      Wrapper accessor : prims ->
-        case f accessor of
-          Just xss -> Just $ mkExpr $ stack elemDims xss
-          Nothing -> Nothing
-      [] -> Nothing
--}
 -----------------------------------------------------------------------------
 -- At
 
@@ -536,8 +539,8 @@ unoptimisedEvalAtTensor ::
   (MonadNormBuiltin m, HasTensorLiterals expr builtin, BuiltinHasListLiterals builtin, BuiltinHasIndexLiterals builtin, HasTensorExpr expr thunk builtin) =>
   EvalSimple expr thunk AtTensorArgs builtin m
 unoptimisedEvalAtTensor (AtTensorArgs _t _d ds tensor index) = do
-  let fIndex = force @expr index
-  let fTensor = force @expr tensor
+  fIndex <- force @expr index
+  fTensor <- force @expr tensor
   let maybeResult = case fIndex of
         IIndexLiteral i _ -> do
           goLiterals fTensor i tensorLiterals
@@ -573,7 +576,7 @@ type HasOptimisedAtBuiltins builtin =
 -- For example `foreach i . xs ! i + ys ! i` becomes `xs + ys`.
 evalForeachTensor ::
   forall expr thunk builtin m.
-  (MonadNormBuiltin m, Quote (expr builtin) (Expr builtin), HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin, HasLambdaConstructor expr thunk Closure, HasOptimisedAtBuiltins builtin) =>
+  (MonadNormBuiltin m, Quote (expr builtin) (Expr builtin), HasBuiltinConstructor expr thunk, NormalisableExpr expr thunk builtin m, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin, HasLambdaConstructor expr thunk Closure, HasOptimisedAtBuiltins builtin) =>
   NamedBoundCtx ->
   EvalApp expr thunk builtin m ->
   Eval expr builtin m ->
@@ -587,7 +590,8 @@ evalForeachTensor ctx evalApp eval (ForeachTensorArgs typ d ds fn) =
       let newCtx = nameOf binder : ctx
       body' <- eval newCtx newEnv body
       let createForeach t newBody = do
-            let newBody' = quote @(expr builtin) mempty (lv + 1) (force newBody)
+            forcedBody <- force newBody
+            let newBody' = quote @(expr builtin) mempty (lv + 1) forcedBody
             let newLam = mkExpr accessForcedLamC (binder, Closure (namedBoundContextToEnv ctx) newBody')
             let args = ForeachTensorArgs t d ds newLam
             unoptimisedEvalForeachTensor ctx evalApp args
@@ -597,7 +601,7 @@ evalForeachTensor ctx evalApp eval (ForeachTensorArgs typ d ds fn) =
 
 liftForeach ::
   forall expr thunk builtin m.
-  (MonadNormBuiltin m, HasTensorLiterals expr builtin, HasLiftableTensorOperations expr thunk builtin, HasOptimisedAtBuiltins builtin, HasLambdaConstructor expr thunk Closure) =>
+  (MonadNormBuiltin m, NormalisableExpr expr thunk builtin m, HasTensorLiterals expr builtin, HasBuiltinConstructor expr thunk, HasLiftableTensorOperations expr thunk builtin, HasOptimisedAtBuiltins builtin, HasLambdaConstructor expr thunk Closure) =>
   NamedBoundCtx ->
   (thunk builtin -> thunk builtin -> m (expr builtin)) ->
   Lv ->
@@ -605,19 +609,26 @@ liftForeach ::
   thunk builtin ->
   thunk builtin ->
   m (expr builtin)
-liftForeach ctx evalForeach lv d = go (force d)
+liftForeach ctx evalForeach lv d typeValue bodyValue = do
+  forcedDim <- force d
+  go forcedDim typeValue bodyValue
   where
     go :: expr builtin -> thunk builtin -> thunk builtin -> m (expr builtin)
     go dim typ body = do
       showFusionEntry ctx body
-      let forcedBody = force body
+      forcedBody <- force body
       let maybeResult =
             goOp1 dim forcedBody liftableTensorOp1s
               <|> goOp2 dim forcedBody liftableTensorOp2s
-              <|> goAt forcedBody
               <|> goConst forcedBody
               <|> goLiterals dim forcedBody tensorLiterals
-      result <- fromMaybe (evalForeach typ body) maybeResult
+      result <- case maybeResult of
+        Just result -> result
+        Nothing -> do
+          maybeAtResult <- goAt forcedBody
+          case maybeAtResult of
+            Just result -> return result
+            Nothing -> evalForeach typ body
       showFusionExit ctx result
 
     -- Distribute the `forallIndex` across a liftable operation (e.g. `not`).
@@ -645,14 +656,14 @@ liftForeach ctx evalForeach lv d = go (force d)
       [] -> Nothing
 
     -- Eliminate `forall i . xs ! i` into `xs`
-    goAt :: expr builtin -> Maybe (m (expr builtin))
+    goAt :: expr builtin -> m (Maybe (expr builtin))
     goAt value = case getExpr accessAtTensor value of
       Just (AtTensorArgs _ _ _ xs i) -> do
-        let i' = force i
+        i' <- force i
         case getExpr accessBoundVarC i' of
-          Just (lv1, [] :: [GenericArg (thunk builtin)]) | lv1 == lv -> Just $ return $ force xs
-          _ -> Nothing
-      _ -> Nothing
+          Just (lv1, [] :: [GenericArg (thunk builtin)]) | lv1 == lv -> Just <$> force xs
+          _ -> return Nothing
+      _ -> return Nothing
 
     goLiterals :: expr builtin -> expr builtin -> [TensorLiteralAccessor expr builtin] -> Maybe (m (expr builtin))
     goLiterals dim value literals = case literals of
@@ -672,13 +683,13 @@ liftForeach ctx evalForeach lv d = go (force d)
 
 unoptimisedEvalForeachTensor ::
   forall m expr thunk builtin.
-  (MonadLogger m, HasTensorLiterals expr builtin, HasTensorExpr expr thunk builtin, BuiltinHasNatLiterals builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin) =>
+  (MonadLogger m, NormalisableExpr expr thunk builtin m, HasTensorLiterals expr builtin, HasTensorExpr expr thunk builtin, BuiltinHasNatLiterals builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin) =>
   NamedBoundCtx ->
   EvalApp expr thunk builtin m ->
   ForeachTensorArgs (thunk builtin) ->
   m (expr builtin)
 unoptimisedEvalForeachTensor ctx evalApp args@(ForeachTensorArgs t d ds f) = do
-  let d' = force @expr d
+  d' <- force @expr d
   case d' of
     INatLiteral n -> do
       xs <- traverse (\i -> exprToArg <$> evalApp ctx f [explicit (exprToArg $ IIndexLiteral i d)]) [0 .. (n - 1 :: Int)]
@@ -699,18 +710,18 @@ evalStackTensorWithPrimitives ::
   [TensorLiteralAccessor expr builtin] ->
   EvalSimple expr thunk StackTensorArgs builtin m
 evalStackTensorWithPrimitives tensorLits (StackTensorArgs _t d ds xs) = do
-  let fd = force @expr d
-  let fds = getDims ds
+  fd <- force @expr d
+  fds <- getDims ds
   -- If we know that all the tensors being stacked are concrete tensors, then
   -- we must know the dimensions as well.
-  let maybeResult = case (fd, fds) of
-        (INatLiteral n, Just ns) | length xs == n -> do
-          let fxs = fmap force xs
-          go ns fxs tensorLits
-        _ -> Nothing
+  maybeResult <- case (fd, fds) of
+    (INatLiteral n, Just ns) | length xs == n -> do
+      fxs <- traverse force xs
+      sequence $ go ns fxs tensorLits
+    _ -> return Nothing
   case maybeResult of
     Nothing -> return $ Unevaluable [fd]
-    Just result -> result
+    Just result -> return result
   where
     go :: TensorShape -> [expr builtin] -> [TensorLiteralAccessor expr builtin] -> Maybe (m (BuiltinEvaluationResult expr thunk builtin))
     go elemDims elements = \case
@@ -726,21 +737,24 @@ evalStackTensorWithPrimitives tensorLits (StackTensorArgs _t d ds xs) = do
 evalConstTensor ::
   forall expr thunk builtin m.
   ( MonadNormBuiltin m,
-    NormalisableExpr expr thunk,
+    NormalisableExpr expr thunk builtin m,
     HasTensorLiterals expr builtin,
     BuiltinHasNatLiterals builtin,
     HasTensorExpr expr thunk builtin
   ) =>
   EvalSimple expr thunk ConstTensorArgs builtin m
 evalConstTensor (ConstTensorArgs _t xs ds) = do
-  let fxs = force xs
+  fxs <- force xs
   -- Pattern matching on ds here is technically a bug as blocking will not
   -- function correctly. However, to fix it we would need to go via `StackTensor`
   -- and in particular make `StackTensor` take the size argument as an expression.
   -- Our type-system can't handle that easily yet.
-  case (\dims -> go dims fxs tensorLiterals) =<< getDims ds of
+  maybeDims <- getDims ds
+  case (\dims -> go dims fxs tensorLiterals) =<< maybeDims of
     Just result -> return $ FullyEvaluated result
-    _ -> return $ Unevaluable [fxs, force ds]
+    _ -> do
+      forcedDims <- force ds
+      return $ Unevaluable [fxs, forcedDims]
   where
     go :: [Int] -> expr builtin -> [TensorLiteralAccessor expr builtin] -> Maybe (expr builtin)
     go dims fxs = \case
@@ -753,14 +767,14 @@ evalConstTensor (ConstTensorArgs _t xs ds) = do
 
 evalForeachVector ::
   forall m expr thunk builtin.
-  (MonadLogger m, HasTensorLiterals expr builtin, HasVectorExpr expr thunk builtin, BuiltinHasNatLiterals builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin) =>
+  (MonadLogger m, NormalisableExpr expr thunk builtin m, HasTensorLiterals expr builtin, HasVectorExpr expr thunk builtin, BuiltinHasNatLiterals builtin, BuiltinHasIndexLiterals builtin, BuiltinHasForeach builtin) =>
   NamedBoundCtx ->
   EvalApp expr thunk builtin m ->
   Eval expr builtin m ->
   ForeachVectorArgs (thunk builtin) ->
   m (expr builtin)
 evalForeachVector ctx evalApp _eval args@(ForeachVectorArgs t d f) = do
-  let d' = force @expr d
+  d' <- force @expr d
   case d' of
     INatLiteral n -> do
       xs <- traverse (\i -> exprToArg <$> evalApp ctx f [explicit (exprToArg $ IIndexLiteral i d)]) [0 .. (n - 1 :: Int)]
@@ -769,16 +783,16 @@ evalForeachVector ctx evalApp _eval args@(ForeachVectorArgs t d f) = do
 
 evalIterate ::
   forall m expr thunk builtin.
-  (MonadLogger m, HasNatExpr expr thunk builtin, BuiltinHasIterate builtin) =>
+  (MonadLogger m, NormalisableExpr expr thunk builtin m, HasNatExpr expr thunk builtin, BuiltinHasIterate builtin) =>
   NamedBoundCtx ->
   EvalApp expr thunk builtin m ->
   Eval expr builtin m ->
   IterateArgs (thunk builtin) ->
   m (expr builtin)
 evalIterate ctx evalApp _eval args@(IterateArgs t f n e) = do
-  let n' = force @expr n
+  n' <- force @expr n
   case n' of
-    INatLiteral 0 -> return $ force e
+    INatLiteral 0 -> force e
     INatLiteral v -> do
       let recFn = exprToArg $ mkBuiltin accessIterateBuiltin () [t, explicit f, explicit (exprToArg $ INatLiteral (v - 1))]
       evalApp ctx f [explicit recFn, explicit e]
@@ -788,31 +802,41 @@ evalIterate ctx evalApp _eval args@(IterateArgs t f n e) = do
 -- Utils
 
 getDim ::
-  forall expr thunk builtin.
-  (HasNatExpr expr thunk builtin) =>
+  forall expr thunk builtin m.
+  (NormalisableExpr expr thunk builtin m, HasNatExpr expr thunk builtin, Monad m) =>
   thunk builtin ->
-  Maybe Int
-getDim value = case force @expr value of
-  INatLiteral n -> Just n
-  _ -> Nothing
+  m (Maybe Int)
+getDim value = do
+  forcedValue <- force @expr value
+  return $ case forcedValue of
+    INatLiteral n -> Just n
+    _ -> Nothing
 
 getDimsExprs ::
-  forall expr thunk builtin.
-  (HasNatType expr thunk builtin, HasNatExpr expr thunk builtin, HasListExpr expr thunk builtin) =>
+  forall expr thunk builtin m.
+  (NormalisableExpr expr thunk builtin m, HasNatType expr thunk builtin, HasNatExpr expr thunk builtin, HasListExpr expr thunk builtin, Monad m) =>
   thunk builtin ->
-  Either (expr builtin) [thunk builtin]
-getDimsExprs value = case force @expr value of
-  IDimNil -> return []
-  IDimCons d ds -> (d :) <$> getDimsExprs ds
-  e -> throwError e
+  m (Either (expr builtin) [thunk builtin])
+getDimsExprs value = do
+  forcedValue <- force @expr value
+  case forcedValue of
+    IDimNil -> return $ Right []
+    IDimCons d ds -> do
+      r <- getDimsExprs ds
+      return ((d :) <$> r)
+    e -> return $ Left e
 
 getDims ::
-  (HasNatType expr thunk builtin, HasNatExpr expr thunk builtin, HasListExpr expr thunk builtin) =>
+  (NormalisableExpr expr thunk builtin m, HasNatType expr thunk builtin, HasNatExpr expr thunk builtin, HasListExpr expr thunk builtin, Monad m) =>
   thunk builtin ->
-  Maybe TensorShape
-getDims v = case getDimsExprs v of
-  Left {} -> Nothing
-  Right xs -> traverse getDim xs
+  m (Maybe TensorShape)
+getDims value = do
+  dims <- getDimsExprs value
+  case dims of
+    Left {} -> return Nothing
+    Right xs -> do
+      rs <- traverse getDim xs
+      return $ sequence rs
 
 -----------------------------------------------------------------------------
 -- Logging
@@ -821,7 +845,7 @@ showFusionEntry :: (MonadLogger m, PrintableBuiltin builtin) => NamedBoundCtx ->
 showFusionEntry _ctx _expr = return ()
 
 showFusionExit :: (MonadLogger m, PrintableBuiltin builtin) => NamedBoundCtx -> expr builtin -> m (expr builtin)
-showFusionExit _ctx result = return result
+showFusionExit _ctx = return
 
 {-
 showFusionEntry :: (MonadLogger m, PrintableBuiltin builtin) => NamedBoundCtx -> Value builtin -> m ()

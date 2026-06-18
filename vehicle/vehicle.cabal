@@ -225,6 +225,7 @@ library
     Vehicle.Compile.LowerNot
     Vehicle.Compile.Normalise.BuiltinForced
     Vehicle.Compile.Normalise.NBEForced
+    Vehicle.Compile.Normalise.TypedValueForced
     Vehicle.Compile.Prelude.Utils
     Vehicle.Compile.Print.Warning
     Vehicle.Compile.Property
