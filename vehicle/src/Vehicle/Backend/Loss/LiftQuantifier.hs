@@ -23,7 +23,7 @@ import Control.Monad.Reader (runReaderT)
 import Vehicle.Compile.Print (prettyVerbose, prettyFriendlyEmptyCtx)
 import Vehicle.Data.Variable.Bound.Context.Name (prettyFriendlyInCtx)
 
-type MonadLiftQuantifiers m = 
+type MonadLiftQuantifiers m =
   ( MonadCompile m,
     MonadFreeContext Builtin m,
     MonadBoundContext (Value Builtin) m,
@@ -35,13 +35,13 @@ liftQuantifiers ::
   (MonadCompile m) =>
   Prog Builtin ->
   m(Prog Builtin)
-liftQuantifiers (Main ds) = 
-  runFreshFreeContextT (Proxy @Builtin) $ do 
+liftQuantifiers (Main ds) =
+  runFreshFreeContextT (Proxy @Builtin) $ do
     Main <$> liftQuantifierDecls ds
 
 -- Possibly return [(propertyName, Bool)] in addition to the list of reconstructed decls
-liftQuantifierDecls :: 
-  (MonadCompile m, MonadFreeContext Builtin m) => 
+liftQuantifierDecls ::
+  (MonadCompile m, MonadFreeContext Builtin m) =>
   [Decl Builtin] ->
   m[Decl Builtin]
 liftQuantifierDecls = \case
@@ -50,18 +50,18 @@ liftQuantifierDecls = \case
     normDecl <- evalDecl decl
     normDecl' <- liftQuantifierDecl normDecl
     let decl' = fmap (unnormalise 0) normDecl'
-    decls' <- addDeclEntryToContext normDecl $ liftQuantifierDecls decls 
+    decls' <- addDeclEntryToContext normDecl $ liftQuantifierDecls decls
     return (decl':decls')
 
 -- accepts and returns normalised decl
 -- Possibly return (propertyName, Bool) in addition to the reconstructed decl representing whether it contains all forall or all exists
 liftQuantifierDecl ::
-  (MonadCompile m, MonadFreeContext Builtin m) => 
+  (MonadCompile m, MonadFreeContext Builtin m) =>
   VDecl Builtin ->
   m(VDecl Builtin)
 liftQuantifierDecl decl = case decl of
   DefAbstract {} -> return decl
-  DefFunction p ident ann typ expr -> 
+  DefFunction p ident ann typ expr ->
     if isAnnotatedAsProperty ann
       then do
         ((quantifiers, newValue), _) <- runFreshBoundContextT (Proxy @(Value Builtin)) $ runReaderT (liftQuantifierProperty (expr, 0)) (ident, p)
@@ -77,16 +77,16 @@ type OldContextValue = Value Builtin
 type NewContextValue = Value Builtin
 type QuantifierData = (Quantifier, Either (VDims (Builtin)) (VType (Builtin)), VBinder (Builtin))
 
-{- 
+{-
 This function should translate forall x. forall y. P(x, y) to ---> not (exists x. exists y. not P(x, y))
 While doing this, also check whether the property has alternating quantifiers and throw an error if this is the case
 i.e. this function takes the last quantifier that we have seen, and the output of liftQuantifierProperty
 We need to traverse the list of quantifier data outputted by liftQuantifierProperty and remember the last quantifier that we have seen
 If the next quantifier is different, that means we have alternating quantifiers so throw an error!
-If we get to the end of the list and there are no alternating quantifiers, check if the last quantifier seen is a forall, 
+If we get to the end of the list and there are no alternating quantifiers, check if the last quantifier seen is a forall,
   if so put a negation in front of NewContextValue
 When we encounter a forall in the list, we need to replace it with an exists in the list but keep the forall as the last quantifier that we have seen
-This returns the same type as liftQuantifierProperty (except NewContextValue may have a negation in front of it) plus a Bool representing whether the 
+This returns the same type as liftQuantifierProperty (except NewContextValue may have a negation in front of it) plus a Bool representing whether the
 property contains all forall or exists
 
 flipUniversal ::
@@ -101,12 +101,12 @@ reconstructExpr ::
   (MonadCompile m,
   MonadFreeContext Builtin m,
   MonadBoundContext (Value Builtin) m)  =>
-  [QuantifierData] -> 
-  NewContextValue -> 
+  [QuantifierData] ->
+  NewContextValue ->
   m(Value Builtin)
 reconstructExpr quantifiers value = case quantifiers of
   [] -> return value
-  (quantifier, dimsOrType, binder) : qs -> do 
+  (quantifier, dimsOrType, binder) : qs -> do
     newBody <- addBinderToContext binder $ do
       reconstructed <- reconstructExpr qs value
       ctx <- getBoundCtx (Proxy @(Value Builtin))
@@ -120,11 +120,11 @@ reconstructExpr quantifiers value = case quantifiers of
     case dimsOrType of
       Left dims -> return (fromBoolValue $ VQuantifyRatTensor (quantifier, QuantifyRatTensorArgs dims binder (Closure newEnv newBody)))
       Right typ -> return (fromBoolValue $ VQuantifyRecord (quantifier, QuantifyRecordArgs typ binder (Closure newEnv newBody)))
-    
+
 -- Takes (expression, contextDelta) and returns (expression with quantifiers lifted, number of quantifiers in the expression)
-liftQuantifierProperty :: 
+liftQuantifierProperty ::
   (MonadLiftQuantifiers m) =>
-  (OldContextValue, Lv) -> 
+  (OldContextValue, Lv) ->
   m(([QuantifierData], NewContextValue), Lv)
 liftQuantifierProperty (value, ctxDelta) = showValue (value, ctxDelta) $ case toBoolValue value of
   VBoolLiteral _ -> return (([], value), 0)
@@ -135,7 +135,7 @@ liftQuantifierProperty (value, ctxDelta) = showValue (value, ctxDelta) $ case to
   VOr (TensorOp2Args dims arg1 arg2) -> do
     ((quantifiers1, arg1'), ctxSize1) <- liftQuantifierProperty (arg1, ctxDelta)
     ((quantifiers2, arg2'), ctxSize2) <- liftQuantifierProperty (arg2, ctxDelta)
-    return ((quantifiers1 ++ quantifiers2, fromBoolValue $ VOr (TensorOp2Args dims arg1' arg2')), ctxSize1 + ctxSize2) 
+    return ((quantifiers1 ++ quantifiers2, fromBoolValue $ VOr (TensorOp2Args dims arg1' arg2')), ctxSize1 + ctxSize2)
   VNot (TensorOp1Args dims arg) -> do
     ((quantifiers, arg'), ctxSize) <- liftQuantifierProperty (arg, ctxDelta)
     return ((quantifiers, fromBoolValue $ VNot (TensorOp1Args dims arg')), ctxSize)
@@ -155,7 +155,7 @@ liftQuantifierProperty (value, ctxDelta) = showValue (value, ctxDelta) $ case to
     liftQuantifierProperty (unblocked, ctxDelta)
   VReduceOrTensor _ -> do
     unblocked <- unblockBoolExpr unblockingActions value
-    liftQuantifierProperty (unblocked, ctxDelta) 
+    liftQuantifierProperty (unblocked, ctxDelta)
   VBoolAt _ -> do
     unblocked <- unblockBoolExpr unblockingActions value
     liftQuantifierProperty (unblocked, ctxDelta)
@@ -172,10 +172,10 @@ liftQuantifierProperty (value, ctxDelta) = showValue (value, ctxDelta) $ case to
     arg2' <- updateRatTensorBoundVar ctxDelta arg2
     return (([], fromBoolValue $ VCompareRatTensor (op, TensorOp2Args dims arg1' arg2')), 0)
 
-updateIndexBoundVar :: 
+updateIndexBoundVar ::
   (MonadLiftQuantifiers m) =>
-  Lv -> 
-  Value Builtin -> 
+  Lv ->
+  Value Builtin ->
   m(Value Builtin)
 updateIndexBoundVar lv value = case toIndexValue value of
   VIndexLiteral _ _ -> return value
@@ -191,8 +191,8 @@ updateIndexBoundVar lv value = case toIndexValue value of
 
 updateNatBoundVar ::
   (MonadLiftQuantifiers m) =>
-  Lv -> 
-  Value Builtin -> 
+  Lv ->
+  Value Builtin ->
   m(Value Builtin)
 updateNatBoundVar lv value = case toNatValue value of
   VNatLiteral _ -> return value
@@ -205,17 +205,17 @@ updateNatBoundVar lv value = case toNatValue value of
   VNatAdd (Op2Args arg1 arg2) -> do
     arg1' <- updateNatBoundVar lv arg1
     arg2' <- updateNatBoundVar lv arg2
-    return (fromNatValue $ VNatAdd (Op2Args arg1' arg2')) 
+    return (fromNatValue $ VNatAdd (Op2Args arg1' arg2'))
   VNatMul (Op2Args arg1 arg2) -> do
     arg1' <- updateNatBoundVar lv arg1
     arg2' <- updateNatBoundVar lv arg2
-    return (fromNatValue $ VNatMul (Op2Args arg1' arg2')) 
+    return (fromNatValue $ VNatMul (Op2Args arg1' arg2'))
   VNatParameter _ -> return value
 
 updateRatTensorBoundVar ::
   (MonadLiftQuantifiers m) =>
-  Lv -> 
-  Value Builtin -> 
+  Lv ->
+  Value Builtin ->
   m(Value Builtin)
 updateRatTensorBoundVar lv value = case toRatTensorValue value of
   VRatTensorLiteral _ -> return value
@@ -295,7 +295,7 @@ updateRatTensorBoundVar lv value = case toRatTensorValue value of
   VRatAtVector (AtVectorArgs typ dim vector idx) -> do
     vector' <- updateRatTensorBoundVar lv vector
     return (fromRatTensorValue $ VRatAtVector (AtVectorArgs typ dim vector' idx))
-  
+
 unblockingActions :: (MonadLiftQuantifiers m) => UnblockingActions m
 unblockingActions =
   UnblockingActions {
