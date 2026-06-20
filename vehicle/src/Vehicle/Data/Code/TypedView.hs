@@ -37,7 +37,7 @@ import Vehicle.Compile.Print (prettyVerbose)
 import Vehicle.Data.Builtin.Interface (Accessor (..), BuiltinHasIndexLiterals, BuiltinHasListLiterals, BuiltinHasNatLiterals, BuiltinHasNatType, BuiltinHasTensors)
 import Vehicle.Data.Builtin.Interface.Normalise (EvalSimple, HasTensorLiterals, MonadNormBuiltin, evalCompareRatTensorPointwise, unoptimisedEvalAtTensor)
 import Vehicle.Data.Builtin.Standard.Core
-import Vehicle.Data.Builtin.Standard.Normalise (foldReduceAndComparison)
+import Vehicle.Data.Builtin.Standard.Normalise ()
 import Vehicle.Data.Code.Interface
 import Vehicle.Data.Code.Value
 import Vehicle.Data.Tensor (ExtendedRatTensor, Tensor, pattern ZeroDimTensor)
@@ -323,6 +323,16 @@ fromBoolTensorValue = \case
   VBoolTensorIf args -> mkExpr accessIf args
   VBoolTensorAt args -> mkExpr accessAtTensor args
   VBoolTensorForeach args -> mkExpr accessForeachTensor args
+
+foldReduceAndComparison ::
+  TensorReductionArgs (Value Builtin) ->
+  Maybe (Value Builtin)
+foldReduceAndComparison (TensorReductionArgs _ tensor) =
+  case getExpr accessCompareRatTensorPointwise tensor of
+    (Just (op, TensorOp2Args (IDimCons d ds) xs ys)) | op /= Ne -> do
+      let compareArgs = TensorReduceComparisonArgs d ds xs ys
+      Just $ mkExpr accessCompareRatTensorReduced (op, compareArgs)
+    _ -> Nothing
 
 -------------------------------------------------------------------------------
 -- Multi-dimensional bool tensor

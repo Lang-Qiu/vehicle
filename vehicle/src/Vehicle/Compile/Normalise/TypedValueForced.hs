@@ -1,6 +1,7 @@
 module Vehicle.Compile.Normalise.TypedValueForced where
 
 import Data.Data (Proxy (..))
+import GHC.Stack (HasCallStack)
 import Vehicle.Compile.Prelude
 import Vehicle.Compile.Print (prettyVerbose)
 import Vehicle.Data.Builtin.Interface
@@ -170,6 +171,89 @@ instance (Monad m) => TypedEvalScheme TypeValue Builtin m where
 -------------------------------------------------------------------------------
 -- Booleans
 
+-- | A view on all possible expressions that can have type `Tensor Bool`.
+data BoolValue
+  = VBoolLiteral Bool
+  | VNot (TensorOp1Args (Thunk Builtin))
+  | VAnd (TensorOp2Args (Thunk Builtin))
+  | VOr (TensorOp2Args (Thunk Builtin))
+  | VCompareIndex (ComparisonOp, IndexComparisonArgs (Thunk Builtin))
+  | VCompareNat (ComparisonOp, Op2Args (Thunk Builtin))
+  | VCompareRatTensor (ComparisonOp, TensorOp2Args (Thunk Builtin))
+  | VReduceAndTensor (TensorReductionArgs (Thunk Builtin))
+  | VReduceOrTensor (TensorReductionArgs (Thunk Builtin))
+  | VQuantifyRatTensor (Quantifier, QuantifyRatTensorArgs (Thunk Builtin) (Closure Builtin))
+  | VQuantifyRecord (Quantifier, QuantifyRecordArgs (Thunk Builtin) (Closure Builtin))
+  | VBoolIf (IfArgs (Thunk Builtin))
+  | VBoolAt (AtTensorArgs (Thunk Builtin))
+
+toBoolValue :: (HasCallStack) => ForcedValue Builtin -> BoolValue
+toBoolValue expr = case expr of
+  (getExpr accessBoolTensorLiteral -> Just (ZeroDimTensor v)) -> VBoolLiteral v
+  (getExpr accessAndTensor -> Just args) -> VAnd args
+  (getExpr accessOrTensor -> Just args) -> VOr args
+  (getExpr accessNotTensor -> Just args) -> VNot args
+  (getExpr accessCompareRatTensorPointwise -> Just args) -> fromComparison $ Left args
+  (getExpr accessCompareRatTensorReduced -> Just args) -> fromComparison $ Right args
+  (getExpr accessCompareNat -> Just args) -> VCompareNat args
+  (getExpr accessCompareIndex -> Just args) -> VCompareIndex args
+  (getExpr accessQuantifyRatTensor -> Just args) -> VQuantifyRatTensor args
+  (getExpr accessQuantifyRecord -> Just args) -> VQuantifyRecord args
+  (getExpr accessReduceAnd -> Just args) -> VReduceAndTensor args
+  (getExpr accessReduceOr -> Just args) -> VReduceOrTensor args
+  (getExpr accessAtTensor -> Just args) -> VBoolAt args
+  (getExpr accessIf -> Just args) -> VBoolIf args
+  _ -> developerError $ "ill-typed Bool expression:" <+> prettyVerbose expr
+
+{-
+fromBoolValue :: BoolValue -> Thunk Builtin
+fromBoolValue = \case
+  VBoolLiteral y -> mkExpr accessBoolTensorLiteral (ZeroDimTensor y)
+  VAnd args -> mkExpr accessAndTensor args
+  VOr args -> mkExpr accessOrTensor args
+  VNot args -> mkExpr accessNotTensor args
+  VCompareNat args -> mkExpr accessCompareNat args
+  VCompareIndex args -> mkExpr accessCompareIndex args
+  VCompareRatTensor args -> toComparison args
+  VQuantifyRatTensor args -> mkExpr accessQuantifyRatTensor args
+  VQuantifyRecord _args -> undefined
+  VReduceAndTensor args -> mkExpr accessReduceAnd args
+  VReduceOrTensor args -> mkExpr accessReduceOr args
+  VBoolIf args -> mkExpr accessIf args
+  VBoolAt args -> mkExpr accessAtTensor args
+-}
+fromComparison ::
+  Either
+    (ComparisonOp, TensorOp2Args (Thunk Builtin))
+    (ComparisonOp, TensorReduceComparisonArgs (Thunk Builtin)) ->
+  BoolValue
+fromComparison = \case
+  Left (op, args) -> VCompareRatTensor (op, args)
+  Right (op, TensorReduceComparisonArgs d ds e1 e2) ->
+    VCompareRatTensor (op, TensorOp2Args (Forced $ IDimCons d ds) e1 e2)
+
+toComparison :: (ComparisonOp, TensorOp2Args (Thunk Builtin)) -> ForcedValue Builtin
+toComparison (op, TensorOp2Args dims e1 e2) = case dims of
+  Unforced {} -> developerError "Unexpected unforced dims for comparison"
+  Forced vDims -> case toDimensionsValue vDims of
+    VDimsNil -> mkExpr accessCompareRatTensorPointwise (op, TensorOp2Args dims e1 e2)
+    VDimsCons d ds -> mkExpr accessCompareRatTensorReduced (op, TensorReduceComparisonArgs d ds e1 e2)
+    _ -> developerError "Unexpected tensorOp2Args for comparison"
+
+{-
+evalCompareRatTensor :: (MonadNormBuiltin m, MonadFreeContext Builtin m, MonadReadableNameContext m) => ComparisonOp -> EvalSimple Value Value TensorOp2Args Builtin m
+evalCompareRatTensor op args@(TensorOp2Args dims e1 e2) = case toDimensionsValue dims of
+  VDimsNil -> evalCompareRatTensorPointwise op args
+  VDimsCons d ds -> do
+    let reduceArgs = TensorReduceComparisonArgs d ds e1 e2
+    namedCtx <- getNameContext
+    evalBuiltin namedCtx (DerivedFunction (CompareRatTensorReduced op)) (mkExpr accessSpine reduceArgs)
+  _ -> developerError "Unexpected tensorOp2Args for comparison"
+-}
+
+-------------------------------------------------------------------------------
+-- Boolean tensors
+
 -- | A view on all possible expressions that can have type `Tensor Bool ds`.
 data BoolTensorValue
   = VBoolTensorLiteral (Tensor Bool)
@@ -197,8 +281,8 @@ builtinToBoolTensorValue b spine = case VBuiltin b spine of
   (getExpr accessOrTensor -> Just args) -> VBoolTensorOr args
   (getExpr accessNotTensor -> Just args) -> VBoolTensorNot args
   (getExpr accessQuantifyRatTensor -> Just args) -> VBoolTensorQuantifyRat args
-  (getExpr accessCompareRatTensorPointwise -> Just args) -> fromComparison $ Left args
-  (getExpr accessCompareRatTensorReduced -> Just args) -> fromComparison $ Right args
+  (getExpr accessCompareRatTensorPointwise -> Just args) -> fromComparisonTensor $ Left args
+  (getExpr accessCompareRatTensorReduced -> Just args) -> fromComparisonTensor $ Right args
   (getExpr accessCompareNat -> Just args) -> VBoolTensorCompareNat args
   (getExpr accessCompareIndex -> Just args) -> VBoolTensorCompareIndex args
   (getExpr accessReduceAnd -> Just args) -> VBoolTensorReduceAnd args
@@ -235,18 +319,18 @@ instance (Monad m) => TypedEvalScheme BoolTensorValue Builtin m where
   handleRecordAcc = caseTypeError "RecordAcc" "BoolExpr"
   patternMatch = return . toBoolTensorValue
 
-fromComparison ::
+fromComparisonTensor ::
   Either
     (ComparisonOp, TensorOp2Args (Thunk Builtin))
     (ComparisonOp, TensorReduceComparisonArgs (Thunk Builtin)) ->
   BoolTensorValue
-fromComparison = \case
+fromComparisonTensor = \case
   Left (op, args) -> VBoolTensorCompareRat (op, args)
   Right (op, TensorReduceComparisonArgs d ds e1 e2) ->
     VBoolTensorCompareRat (op, TensorOp2Args (Forced $ IDimCons d ds) e1 e2)
 
-toComparison :: (ComparisonOp, TensorOp2Args (Thunk Builtin)) -> ForcedValue Builtin
-toComparison (op, TensorOp2Args dims e1 e2) = case dims of
+toComparisonTensor :: (ComparisonOp, TensorOp2Args (Thunk Builtin)) -> ForcedValue Builtin
+toComparisonTensor (op, TensorOp2Args dims e1 e2) = case dims of
   Unforced {} -> developerError "Unexpected unforced dims for comparison"
   Forced vDims -> case toDimensionsValue vDims of
     VDimsNil -> mkExpr accessCompareRatTensorPointwise (op, TensorOp2Args dims e1 e2)

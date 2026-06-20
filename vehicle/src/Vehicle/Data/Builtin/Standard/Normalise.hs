@@ -1,9 +1,6 @@
 {-# OPTIONS_GHC -Wno-orphans #-}
 
-module Vehicle.Data.Builtin.Standard.Normalise
-  ( foldReduceAndComparison,
-  )
-where
+module Vehicle.Data.Builtin.Standard.Normalise where
 
 import Vehicle.Data.Builtin.Core as Syntax
 import Vehicle.Data.Builtin.Interface
@@ -11,7 +8,6 @@ import Vehicle.Data.Builtin.Interface.Blocked
 import Vehicle.Data.Builtin.Interface.Normalise
 import Vehicle.Data.Builtin.Standard.Core
 import Vehicle.Data.Code.Interface
-import Vehicle.Data.Code.Value
 import Vehicle.Data.Real (ExtendedRational (..))
 import Vehicle.Prelude (HasIdentifier (identifierOf))
 
@@ -161,13 +157,3 @@ evalVectorToList args@(VectorToListArgs t d xs) = do
   return $ case d' of
     INatLiteral n | n == length xs -> mkListExpr t xs
     _ -> mkExpr accessFromVectorToList args
-
-foldReduceAndComparison ::
-  TensorReductionArgs (Value Builtin) ->
-  Maybe (Value Builtin)
-foldReduceAndComparison (TensorReductionArgs _ tensor) =
-  case getExpr accessCompareRatTensorPointwise tensor of
-    (Just (op, TensorOp2Args (IDimCons d ds) xs ys)) | op /= Ne -> do
-      let compareArgs = TensorReduceComparisonArgs d ds xs ys
-      Just $ mkExpr accessCompareRatTensorReduced (op, compareArgs)
-    _ -> Nothing
