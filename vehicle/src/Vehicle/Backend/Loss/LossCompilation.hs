@@ -29,16 +29,15 @@ module Vehicle.Backend.Loss.LossCompilation
 where
 
 import Vehicle.Backend.Loss.Core hiding (currentPass)
-import Vehicle.Compile.Normalise.NBE (evalApp, normaliseClosure)
+import Vehicle.Compile.Normalise.BuiltinForced (force)
 import Vehicle.Compile.Normalise.Quote (Quote (..))
+import Vehicle.Compile.Normalise.TypedValueForced
 import Vehicle.Compile.Prelude
 import Vehicle.Data.Builtin.Interface (Accessor (..))
-import Vehicle.Data.Builtin.Interface.Normalise
 import Vehicle.Data.Builtin.Loss
 import Vehicle.Data.Builtin.Standard (Builtin (..))
+import Vehicle.Data.Code.ForcedValue
 import Vehicle.Data.Code.Interface
-import Vehicle.Data.Code.TypedView
-import Vehicle.Data.Code.Value
 import Vehicle.Data.DifferentiableLogic
 import Vehicle.Data.Tensor (Tensor, foldMapTensor, shapeOf)
 import Vehicle.Data.Variable.Bound.Context.Name
@@ -68,10 +67,10 @@ convertType typ = logConversion typ $ case toTypeValue typ of
   VNatTensorType ds -> ITensorType INatType <$> convertDims ds
   VIndexTensorType n ds -> (ITensorType . IIndexType <$> convertDim n) <*> convertDims ds
 
-convertBoolType :: (MonadLogic m) => m (VType LossBuiltin)
+convertBoolType :: (MonadLogic m) => m (ForcedType LossBuiltin)
 convertBoolType = return IRatType
 
-convertPiType :: (MonadLogic m) => VBinder Builtin -> Closure Builtin -> m (VType LossBuiltin)
+convertPiType :: (MonadLogic m) => ForcedBinder Builtin -> Closure Builtin -> m (ForcedType LossBuiltin)
 convertPiType binder closure = do
   binder' <- traverse convertType binder
   closure' <- convertClosure convertType binder closure
@@ -82,45 +81,52 @@ convertPiType binder closure = do
 
 convertDim ::
   (MonadLogic m) =>
-  Value Builtin ->
-  m (Value LossBuiltin)
-convertDim value = logConversion value $ case toNatValue value of
-  VNatBoundVar v spine -> convertBoundVar v spine
-  VNatParameter ident -> return $ VFreeVar ident []
-  VNatLiteral i -> return $ mkExpr accessNatLiteral i
-  VNatAdd args -> mkExpr accessAddNat <$> traverseOp2Args convertDim args
-  VNatMul args -> mkExpr accessMulNat <$> traverseOp2Args convertDim args
-  VNatIf {} -> unsupportedOperation "if"
+  Thunk Builtin ->
+  m (Thunk LossBuiltin)
+convertDim value = logConversion value $ do
+  forcedValue <- force value
+  Forced <$> case toNatValue forcedValue of
+    VNatBoundVar v spine -> convertBoundVar v spine
+    VNatParameter ident -> return $ VFreeVar ident []
+    VNatLiteral i -> return $ mkExpr accessNatLiteral i
+    VNatAdd args -> mkExpr accessAddNat <$> traverseOp2Args convertDim args
+    VNatMul args -> mkExpr accessMulNat <$> traverseOp2Args convertDim args
+    VNatIf {} -> unsupportedOperation "if"
 
 convertDims ::
   (MonadLogic m) =>
-  VDims Builtin ->
-  m (VDims LossBuiltin)
-convertDims value = logConversion value $ case toDimensionsValue value of
-  VDimsNil -> return IDimNil
-  VDimsCons d ds -> IDimCons <$> convertDim d <*> convertDims ds
-  VDimsBoundVar lv spine -> convertBoundVar lv spine
-  VDimsIf args -> convertIf args
+  Thunk Builtin ->
+  m (Thunk LossBuiltin)
+convertDims value = logConversion value $ do
+  forcedValue <- force value
+  Forced <$> case toDimensionsValue forcedValue of
+    VDimsNil -> return IDimNil
+    VDimsCons d ds -> IDimCons <$> convertDim d <*> convertDims ds
+    VDimsBoundVar lv spine -> convertBoundVar lv spine
+    VDimsIf args -> convertIf args
+    VDimsRecordAcc {} -> _
 
 --------------------------------------------------------------------------------
 -- Variables
 
 convertFunction ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  Value Builtin ->
-  m (Value LossBuiltin)
-convertFunction convertValue value = case value of
-  VLam binder closure -> do
-    binder' <- traverse convertType binder
-    closure' <- convertClosure convertValue binder closure
-    return $ VLam binder' closure'
-  _ -> convertValue value
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  Thunk Builtin ->
+  m (Thunk LossBuiltin)
+convertFunction convertValue value = do
+  forcedValue <- force value
+  case forcedValue of
+    VFunctionLam binder closure -> do
+      binder' <- traverse convertType binder
+      closure' <- convertClosure convertValue binder closure
+      return $ Forced $ VLam binder' closure'
+    _ -> convertValue value
 
 convertClosure ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  VBinder Builtin ->
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  ForcedBinder Builtin ->
   Closure Builtin ->
   m (Closure LossBuiltin)
 convertClosure convertValue binder closure = do
@@ -138,8 +144,8 @@ convertClosure convertValue binder closure = do
 convertBoundVar ::
   (MonadLogic m) =>
   Lv ->
-  Spine Builtin ->
-  m (Value LossBuiltin)
+  ForcedSpine Builtin ->
+  m (ForcedValue LossBuiltin)
 convertBoundVar lv = \case
   _ : _ -> unexpectedExprError currentPass "bound function variables"
   [] -> do
@@ -154,8 +160,8 @@ convertBoundVar lv = \case
 convertFreeVar ::
   (MonadLogic m) =>
   Identifier ->
-  Spine Builtin ->
-  m (Value LossBuiltin)
+  ForcedSpine Builtin ->
+  m (ForcedValue LossBuiltin)
 convertFreeVar name = \case
   [] -> return $ VFreeVar name []
   spine -> case getExpr accessSpine spine of
@@ -167,27 +173,29 @@ convertFreeVar name = \case
 --------------------------------------------------------------------------------
 -- Bool
 
-convertBoolTensor :: (MonadLogic m) => Value Builtin -> m (Value LossBuiltin)
-convertBoolTensor value = logConversion value $ case toBoolTensorValue value of
-  VBoolTensorLiteral bs -> convertBoolTensorLiteral bs
-  VBoolConstTensor args -> convertConstTensor convertBoolTensor args
-  VBoolStackTensor args -> convertStackTensor convertBoolTensor args
-  VBoolTensorNot args -> convertNot =<< convertTensorOp1 convertBoolTensor args
-  VBoolTensorAnd args -> convertAnd =<< convertTensorOp2 convertBoolTensor args
-  VBoolTensorOr args -> convertOr =<< convertTensorOp2 convertBoolTensor args
-  VBoolTensorCompareIndex args -> convertIndexComparison args
-  VBoolTensorCompareNat args -> convertNatComparison args
-  VBoolTensorCompareRatPointwise args -> convertRatTensorPointwiseComparison args
-  VBoolTensorCompareRatReduced args -> convertRatTensorReducedComparison args
-  VBoolTensorReduceAnd args -> convertReduceAnd =<< convertTensorReduction convertBoolTensor args
-  VBoolTensorReduceOr args -> convertReduceOr =<< convertTensorReduction convertBoolTensor args
-  VBoolTensorQuantifyRat {} -> unexpectedOperation "quantifier"
-  VBoolTensorQuantifyRecord {} -> unexpectedOperation "quantifier"
-  VBoolTensorIf args -> convertIf args
-  VBoolTensorAt args -> convertAtTensor convertBoolTensor args
-  VBoolTensorForeach args -> convertForeachTensor convertBoolTensor args
+convertBoolTensor :: (MonadLogic m) => Thunk Builtin -> m (Thunk LossBuiltin)
+convertBoolTensor value = logConversion value $ do
+  forcedValue <- force value
+  Forced <$> case toBoolTensorValue forcedValue of
+    VBoolTensorLiteral bs -> convertBoolTensorLiteral bs
+    VBoolConstTensor args -> convertConstTensor convertBoolTensor args
+    VBoolStackTensor args -> convertStackTensor convertBoolTensor args
+    VBoolTensorNot args -> convertNot =<< convertTensorOp1 convertBoolTensor args
+    VBoolTensorAnd args -> convertAnd =<< convertTensorOp2 convertBoolTensor args
+    VBoolTensorOr args -> convertOr =<< convertTensorOp2 convertBoolTensor args
+    VBoolTensorCompareIndex args -> convertIndexComparison args
+    VBoolTensorCompareNat args -> convertNatComparison args
+    VBoolTensorCompareRatPointwise args -> convertRatTensorPointwiseComparison args
+    VBoolTensorCompareRatReduced args -> convertRatTensorReducedComparison args
+    VBoolTensorReduceAnd args -> convertReduceAnd =<< convertTensorReduction convertBoolTensor args
+    VBoolTensorReduceOr args -> convertReduceOr =<< convertTensorReduction convertBoolTensor args
+    VBoolTensorQuantifyRat {} -> unexpectedOperation "quantifier"
+    VBoolTensorQuantifyRecord {} -> unexpectedOperation "quantifier"
+    VBoolTensorIf args -> convertIf args
+    VBoolTensorAt args -> convertAtTensor convertBoolTensor args
+    VBoolTensorForeach args -> convertForeachTensor convertBoolTensor args
 
-convertBoolTensorLiteral :: (MonadLogic m) => Tensor Bool -> m (Value LossBuiltin)
+convertBoolTensorLiteral :: (MonadLogic m) => Tensor Bool -> m (ForcedValue LossBuiltin)
 convertBoolTensorLiteral tensor = do
   trueExpr <- getLogicFieldValue TruthityElement
   falseExpr <- getLogicFieldValue FalsityElement
@@ -200,25 +208,25 @@ convertBoolTensorLiteral tensor = do
         VBuiltin (LossBuiltinFunction StackTensor) args
   return $ foldMapTensor convertBool foldLayer tensor
 
-convertNot :: (MonadLogic m) => TensorOp1Args (Value LossBuiltin) -> m (Value LossBuiltin)
+convertNot :: (MonadLogic m) => TensorOp1Args (Thunk LossBuiltin) -> m (ForcedValue LossBuiltin)
 convertNot = convertLogicField PointwiseNegation
 
-convertAnd :: (MonadLogic m) => TensorOp2Args (Value LossBuiltin) -> m (Value LossBuiltin)
+convertAnd :: (MonadLogic m) => TensorOp2Args (Thunk LossBuiltin) -> m (ForcedValue LossBuiltin)
 convertAnd = convertLogicField PointwiseConjunction
 
-convertOr :: (MonadLogic m) => TensorOp2Args (Value LossBuiltin) -> m (Value LossBuiltin)
+convertOr :: (MonadLogic m) => TensorOp2Args (Thunk LossBuiltin) -> m (ForcedValue LossBuiltin)
 convertOr = convertLogicField PointwiseDisjunction
 
-convertReduceAnd :: (MonadLogic m) => TensorReductionArgs (Value LossBuiltin) -> m (Value LossBuiltin)
+convertReduceAnd :: (MonadLogic m) => TensorReductionArgs (Thunk LossBuiltin) -> m (ForcedValue LossBuiltin)
 convertReduceAnd = convertLogicField ReduceConjunction
 
-convertReduceOr :: (MonadLogic m) => TensorReductionArgs (Value LossBuiltin) -> m (Value LossBuiltin)
+convertReduceOr :: (MonadLogic m) => TensorReductionArgs (Thunk LossBuiltin) -> m (ForcedValue LossBuiltin)
 convertReduceOr = convertLogicField ReduceDisjunction
 
-convertNatComparison :: (MonadLogic m) => (ComparisonOp, Op2Args (Value Builtin)) -> m (Value LossBuiltin)
+convertNatComparison :: (MonadLogic m) => (ComparisonOp, Op2Args (Thunk Builtin)) -> m (ForcedValue LossBuiltin)
 convertNatComparison _args = unsupportedOperation "NatComparison"
 
-convertIndexComparison :: (MonadLogic m) => (ComparisonOp, IndexComparisonArgs (Value Builtin)) -> m (Value LossBuiltin)
+convertIndexComparison :: (MonadLogic m) => (ComparisonOp, IndexComparisonArgs (Thunk Builtin)) -> m (ForcedValue LossBuiltin)
 convertIndexComparison _args = unsupportedOperation "IndexComparison"
 
 {-
@@ -227,36 +235,36 @@ convertIndexComparison _args = unsupportedOperation "IndexComparison"
   -- However, that requires that we switch to normalisation by need...
   convertRatTensorPointwiseComparison (op, TensorOp2Args IDimNil (convertToRat x) (convertToRat y))
   where
-    convertToRat :: Value Builtin -> Value Builtin
+    convertToRat :: Thunk Builtin -> Value Builtin
     convertToRat v = case toIndexValue v of
       VIndexLiteral value _ -> IRatTensor $ ZeroDimTensor (Finite $ toRational value)
       _ -> v
 -}
-convertRatTensorPointwiseComparison :: (MonadLogic m) => (ComparisonOp, TensorOp2Args (Value Builtin)) -> m (Value LossBuiltin)
+convertRatTensorPointwiseComparison :: (MonadLogic m) => (ComparisonOp, TensorOp2Args (Thunk Builtin)) -> m (ForcedValue LossBuiltin)
 convertRatTensorPointwiseComparison (op, args) = do
   args' <- convertTensorOp2 convertRatTensor args
   convertLogicField (comparisonOpToField op) args'
 
-convertRatTensorReducedComparison :: (MonadLogic m) => (ComparisonOp, TensorReduceComparisonArgs (Value Builtin)) -> m (Value LossBuiltin)
+convertRatTensorReducedComparison :: (MonadLogic m) => (ComparisonOp, TensorReduceComparisonArgs (Thunk Builtin)) -> m (ForcedValue LossBuiltin)
 convertRatTensorReducedComparison (op, TensorReduceComparisonArgs dim dims xs ys) = do
   -- Can't go via the definition in the standard library because we currently refold `reduceAnd` into the comparison.
   -- Can remove this hack once we get unified comparisons up and working.
-  let fullDims = ICons INatType dim dims
+  let fullDims = Forced $ ICons INatType dim dims
   lPointwise <- convertRatTensorPointwiseComparison (op, TensorOp2Args fullDims xs ys)
   lFullDims <- convertDims fullDims
   convertReduceAnd $ TensorReductionArgs lFullDims lPointwise
 
 convertIf ::
   (MonadLogic m) =>
-  IfArgs (Value Builtin) ->
-  m (Value LossBuiltin)
+  IfArgs (Thunk Builtin) ->
+  m (ForcedValue LossBuiltin)
 convertIf _args = unsupportedOperation "if"
 
 convertLogicField ::
   (MonadLogic m, IsArgs args) =>
   TensorDifferentiableLogicField ->
-  args (Value LossBuiltin) ->
-  m (Value LossBuiltin)
+  args (Thunk LossBuiltin) ->
+  m (ForcedValue LossBuiltin)
 convertLogicField field args = do
   fn <- getLogicFieldValue field
   logDebugM MaxDetail $ do
@@ -269,59 +277,65 @@ convertLogicField field args = do
 
 convertIndex ::
   (MonadLogic m) =>
-  Value Builtin ->
-  m (Value LossBuiltin)
-convertIndex value = logConversion value $ case toIndexValue value of
-  VIndexLiteral i dim -> IIndexLiteral i <$> convertDim dim
-  VIndexBoundVar v spine -> convertBoundVar v spine
-  VIndexParameter ident -> return $ VFreeVar ident []
-  VIndexIf args -> convertIf args
-  VIndexAtVector args -> convertAtVector convertIndex args
+  Thunk Builtin ->
+  m (Thunk LossBuiltin)
+convertIndex value = logConversion value $ do
+  forcedValue <- force value
+  Forced <$> case toIndexValue forcedValue of
+    VIndexLiteral i -> IIndexLiteral i <$> convertDim dim
+    VIndexBoundVar v spine -> convertBoundVar v spine
+    VIndexParameter ident -> return $ VFreeVar ident []
+    VIndexIf args -> convertIf args
+    VIndexAtVector args -> convertAtVector convertIndex args
+    VIndexRecordAcc {} -> _
 
 --------------------------------------------------------------------------------
 -- Rat
 
 convertRatTensor ::
   (MonadLogic m) =>
-  Value Builtin ->
-  m (Value LossBuiltin)
-convertRatTensor value = logConversion value $ case toRatTensorValue value of
-  VRatTensorBoundVar lv -> convertBoundVar lv mempty
-  VRatTensorNetworkApp name args -> convertFreeVar name (mkExpr accessSpine args)
-  VDatasetOrParameter name -> convertFreeVar name []
-  VRatTensorLiteral t -> return $ mkExpr accessRatTensorLiteral t
-  VNegRatTensor args -> mkExpr accessNegRatTensor <$> convertTensorOp1 convertRatTensor args
-  VLogRatTensor args -> mkExpr accessLogRatTensor <$> convertTensorOp1 convertRatTensor args
-  VExpRatTensor args -> mkExpr accessExpRatTensor <$> convertTensorOp1 convertRatTensor args
-  VAddRatTensor args -> mkExpr accessAddRatTensor <$> convertTensorOp2 convertRatTensor args
-  VSubRatTensor args -> mkExpr accessSubRatTensor <$> convertTensorOp2 convertRatTensor args
-  VMulRatTensor args -> mkExpr accessMulRatTensor <$> convertTensorOp2 convertRatTensor args
-  VDivRatTensor args -> mkExpr accessDivRatTensor <$> convertTensorOp2 convertRatTensor args
-  VMinRatTensor args -> mkExpr accessMinRatTensor <$> convertTensorOp2 convertRatTensor args
-  VMaxRatTensor args -> mkExpr accessMaxRatTensor <$> convertTensorOp2 convertRatTensor args
-  VPowRatTensor args -> mkExpr accessPowRatTensor <$> convertTensorOp2 convertRatTensor args
-  VReduceAddRatTensor args -> mkExpr accessReduceAddRat <$> convertTensorReduction convertRatTensor args
-  VReduceMulRatTensor args -> mkExpr accessReduceMulRat <$> convertTensorReduction convertRatTensor args
-  VReduceMinRatTensor args -> mkExpr accessReduceMinRat <$> convertTensorReduction convertRatTensor args
-  VReduceMaxRatTensor args -> mkExpr accessReduceMaxRat <$> convertTensorReduction convertRatTensor args
-  VIfRatTensor args -> convertIf args
-  VRatConstTensor args -> convertConstTensor convertRatTensor args
-  VRatStackTensor args -> convertStackTensor convertRatTensor args
-  VRatAtTensor args -> convertAtTensor convertRatTensor args
-  VRatAtVector args -> convertAtVector (convertVector convertRatTensor) args
-  VRatForeach args -> convertForeachTensor convertRatTensor args
-  VRatRecordAcc {} -> developerError "Record accesses in loss functions are not supported yet"
+  Thunk Builtin ->
+  m (Thunk LossBuiltin)
+convertRatTensor value = logConversion value $ do
+  forcedValue <- force value
+  Forced <$> case toRatTensorValue forcedValue of
+    VRatTensorBoundVar lv -> convertBoundVar lv mempty
+    VNetworkApplication name args -> convertFreeVar name (mkExpr accessSpine args)
+    VParameterOrDataset name -> convertFreeVar name []
+    VRatTensorLiteral t -> return $ mkExpr accessRatTensorLiteral t
+    VNegRatTensor args -> mkExpr accessNegRatTensor <$> convertTensorOp1 convertRatTensor args
+    VLogRatTensor args -> mkExpr accessLogRatTensor <$> convertTensorOp1 convertRatTensor args
+    VExpRatTensor args -> mkExpr accessExpRatTensor <$> convertTensorOp1 convertRatTensor args
+    VAddRatTensor args -> mkExpr accessAddRatTensor <$> convertTensorOp2 convertRatTensor args
+    VSubRatTensor args -> mkExpr accessSubRatTensor <$> convertTensorOp2 convertRatTensor args
+    VMulRatTensor args -> mkExpr accessMulRatTensor <$> convertTensorOp2 convertRatTensor args
+    VDivRatTensor args -> mkExpr accessDivRatTensor <$> convertTensorOp2 convertRatTensor args
+    VMinRatTensor args -> mkExpr accessMinRatTensor <$> convertTensorOp2 convertRatTensor args
+    VMaxRatTensor args -> mkExpr accessMaxRatTensor <$> convertTensorOp2 convertRatTensor args
+    VPowRatTensor args -> mkExpr accessPowRatTensor <$> convertTensorOp2 convertRatTensor args
+    VReduceAddRatTensor args -> mkExpr accessReduceAddRat <$> convertTensorReduction convertRatTensor args
+    VReduceMulRatTensor args -> mkExpr accessReduceMulRat <$> convertTensorReduction convertRatTensor args
+    VReduceMinRatTensor args -> mkExpr accessReduceMinRat <$> convertTensorReduction convertRatTensor args
+    VReduceMaxRatTensor args -> mkExpr accessReduceMaxRat <$> convertTensorReduction convertRatTensor args
+    VIfRatTensor args -> convertIf args
+    VRatConstTensor args -> convertConstTensor convertRatTensor args
+    VRatStackTensor args -> convertStackTensor convertRatTensor args
+    VRatAtTensor args -> convertAtTensor convertRatTensor args
+    VRatAtVector args -> convertAtVector (convertVector convertRatTensor) args
+    VRatForeach args -> convertForeachTensor convertRatTensor args
+    VRatTensorRecordAcc {} -> developerError "Record accesses in loss functions are not supported yet"
 
 --------------------------------------------------------------------------------
 -- Vector
 
 convertVector ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  Value Builtin ->
-  m (Value LossBuiltin)
-convertVector convertElem value = do
-  case toVectorValue value of
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  Thunk Builtin ->
+  m (Thunk LossBuiltin)
+convertVector convertElem value = logConversion value $ do
+  forcedValue <- force value
+  Forced <$> case toVectorValue forcedValue of
     VVectorBoundVar lv spine -> convertBoundVar lv spine
     VVectorDataset ident -> return $ VFreeVar ident []
     VVectorLiteral args -> convertVecLiteral convertElem args
@@ -330,9 +344,9 @@ convertVector convertElem value = do
 
 convertVecLiteral ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  VectorLitArgs (Value Builtin) ->
-  m (Value LossBuiltin)
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  VectorLitArgs (Thunk Builtin) ->
+  m (ForcedValue LossBuiltin)
 convertVecLiteral convert (VectorLitArgs typ dim xs) = do
   typ' <- convertType typ
   dim' <- convertDim dim
@@ -341,9 +355,9 @@ convertVecLiteral convert (VectorLitArgs typ dim xs) = do
 
 convertVecForeach ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  ForeachVectorArgs (Value Builtin) ->
-  m (Value LossBuiltin)
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  ForeachVectorArgs (Thunk Builtin) ->
+  m (ForcedValue LossBuiltin)
 convertVecForeach convert (ForeachVectorArgs typ dim xs) = do
   typ' <- convertType typ
   dim' <- convertDim dim
@@ -355,33 +369,33 @@ convertVecForeach convert (ForeachVectorArgs typ dim xs) = do
 
 convertTensorOp1 ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  TensorOp1Args (Value Builtin) ->
-  m (TensorOp1Args (Value LossBuiltin))
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  TensorOp1Args (Thunk Builtin) ->
+  m (TensorOp1Args (Thunk LossBuiltin))
 convertTensorOp1 go (TensorOp1Args dims xs) =
   TensorOp1Args <$> convertDims dims <*> go xs
 
 convertTensorOp2 ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  TensorOp2Args (Value Builtin) ->
-  m (TensorOp2Args (Value LossBuiltin))
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  TensorOp2Args (Thunk Builtin) ->
+  m (TensorOp2Args (Thunk LossBuiltin))
 convertTensorOp2 go (TensorOp2Args dims xs ys) =
   TensorOp2Args <$> convertDims dims <*> go xs <*> go ys
 
 convertTensorReduction ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  TensorReductionArgs (Value Builtin) ->
-  m (TensorReductionArgs (Value LossBuiltin))
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  TensorReductionArgs (Thunk Builtin) ->
+  m (TensorReductionArgs (Thunk LossBuiltin))
 convertTensorReduction go (TensorReductionArgs dims xs) =
   TensorReductionArgs <$> convertDims dims <*> go xs
 
 convertAtTensor ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  AtTensorArgs (Value Builtin) ->
-  m (Value LossBuiltin)
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  AtTensorArgs (Thunk Builtin) ->
+  m (ForcedValue LossBuiltin)
 convertAtTensor convertValue (AtTensorArgs typ dim dims xs i) = do
   type' <- convertType typ
   dim' <- convertDim dim
@@ -392,9 +406,9 @@ convertAtTensor convertValue (AtTensorArgs typ dim dims xs i) = do
 
 convertStackTensor ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  StackTensorArgs (Value Builtin) ->
-  m (Value LossBuiltin)
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  StackTensorArgs (Thunk Builtin) ->
+  m (ForcedValue LossBuiltin)
 convertStackTensor convertValue (StackTensorArgs typ dim dims xs) = do
   type' <- convertType typ
   dim' <- convertDim dim
@@ -404,20 +418,20 @@ convertStackTensor convertValue (StackTensorArgs typ dim dims xs) = do
 
 convertConstTensor ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  ConstTensorArgs (Value Builtin) ->
-  m (Value LossBuiltin)
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  ConstTensorArgs (Thunk Builtin) ->
+  m (ForcedValue LossBuiltin)
 convertConstTensor convertValue (ConstTensorArgs typ value dims) = do
   type' <- convertType typ
   value' <- convertValue value
   dims' <- convertDims dims
-  evalConstTensor $ ConstTensorArgs type' value' dims'
+  return $ mkExpr accessConstTensor $ ConstTensorArgs type' value' dims'
 
 convertForeachTensor ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  ForeachTensorArgs (Value Builtin) ->
-  m (Value LossBuiltin)
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  ForeachTensorArgs (Thunk Builtin) ->
+  m (ForcedValue LossBuiltin)
 convertForeachTensor convertValue (ForeachTensorArgs t dim dims fn) = do
   t' <- convertType t
   dim' <- convertDim dim
@@ -427,9 +441,9 @@ convertForeachTensor convertValue (ForeachTensorArgs t dim dims fn) = do
 
 convertAtVector ::
   (MonadLogic m) =>
-  (Value Builtin -> m (Value LossBuiltin)) ->
-  AtVectorArgs (Value Builtin) ->
-  m (Value LossBuiltin)
+  (Thunk Builtin -> m (Thunk LossBuiltin)) ->
+  AtVectorArgs (Thunk Builtin) ->
+  m (ForcedValue LossBuiltin)
 convertAtVector convertVec (AtVectorArgs typ dim xs i) = do
   type' <- convertType typ
   dim' <- convertDim dim
@@ -445,9 +459,9 @@ currentPass = "logic translation"
 
 logConversion ::
   (MonadLogger m, MonadReadableNameContext m) =>
-  Value Builtin ->
-  m (Value LossBuiltin) ->
-  m (Value LossBuiltin)
+  Thunk Builtin ->
+  m (Thunk LossBuiltin) ->
+  m (Thunk LossBuiltin)
 logConversion e action = do
   logDebugM MaxDetail $ do
     inputDoc <- prettyFriendlyInCtx e

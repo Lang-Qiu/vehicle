@@ -13,7 +13,7 @@ import Vehicle.Compile.Normalise.NBE (eval)
 import Vehicle.Compile.Prelude
 import Vehicle.Data.Builtin.Loss
 import Vehicle.Data.Builtin.Standard.Core
-import Vehicle.Data.Code.Value
+import Vehicle.Data.Code.ForcedValue (Thunk)
 import Vehicle.Data.DifferentiableLogic
 import Vehicle.Data.Variable.Bound.Context.Tensor.Class (MonadTensorBoundContext)
 import Vehicle.Data.Variable.Bound.Context.Tensor.Instance (TensorBoundContextT, runFreshTensorBoundContextT)
@@ -67,7 +67,7 @@ getLogicField field = do
   (logic, _) <- getLogic
   return $ lookupLogicField field logic
 
-getLogicFieldValue :: (MonadLogic m) => TensorDifferentiableLogicField -> m (Value LossBuiltin)
+getLogicFieldValue :: (MonadLogic m) => TensorDifferentiableLogicField -> m (Thunk LossBuiltin)
 getLogicFieldValue field = eval mempty emptyBoundEnv =<< getLogicField field
 
 getLogicDirection :: (MonadLogic m) => m Bool

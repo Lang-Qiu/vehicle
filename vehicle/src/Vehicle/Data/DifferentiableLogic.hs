@@ -5,7 +5,6 @@ import GHC.Generics (Generic)
 import Prettyprinter
 import Vehicle.Data.AST.Expr.Scoped (Expr)
 import Vehicle.Data.Builtin.Loss
-import Vehicle.Data.Code.Value
 import Vehicle.Prelude
 
 --------------------------------------------------------------------------------

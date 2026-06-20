@@ -261,8 +261,10 @@ data BoolTensorValue
   | VBoolConstTensor (ConstTensorArgs (Thunk Builtin))
   | VBoolTensorAnd (TensorOp2Args (Thunk Builtin))
   | VBoolTensorOr (TensorOp2Args (Thunk Builtin))
-  | VBoolTensorCompareRat (ComparisonOp, TensorOp2Args (Thunk Builtin))
+  | VBoolTensorCompareRatPointwise (ComparisonOp, TensorOp2Args (Thunk Builtin))
+  | VBoolTensorCompareRatReduced (ComparisonOp, TensorReduceComparisonArgs (Thunk Builtin))
   | VBoolTensorQuantifyRat (Quantifier, QuantifyRatTensorArgs (Thunk Builtin) (Closure Builtin))
+  | VBoolTensorQuantifyRecord (Quantifier, QuantifyRecordArgs (Thunk Builtin) (Closure Builtin))
   | VBoolTensorNot (TensorOp1Args (Thunk Builtin))
   | VBoolTensorReduceAnd (TensorReductionArgs (Thunk Builtin))
   | VBoolTensorReduceOr (TensorReductionArgs (Thunk Builtin))
@@ -281,8 +283,9 @@ builtinToBoolTensorValue b spine = case VBuiltin b spine of
   (getExpr accessOrTensor -> Just args) -> VBoolTensorOr args
   (getExpr accessNotTensor -> Just args) -> VBoolTensorNot args
   (getExpr accessQuantifyRatTensor -> Just args) -> VBoolTensorQuantifyRat args
-  (getExpr accessCompareRatTensorPointwise -> Just args) -> fromComparisonTensor $ Left args
-  (getExpr accessCompareRatTensorReduced -> Just args) -> fromComparisonTensor $ Right args
+  (getExpr accessQuantifyRecord -> Just args) -> VBoolTensorQuantifyRecord args
+  (getExpr accessCompareRatTensorPointwise -> Just args) -> VBoolTensorCompareRatPointwise args
+  (getExpr accessCompareRatTensorReduced -> Just args) -> VBoolTensorCompareRatReduced args
   (getExpr accessCompareNat -> Just args) -> VBoolTensorCompareNat args
   (getExpr accessCompareIndex -> Just args) -> VBoolTensorCompareIndex args
   (getExpr accessReduceAnd -> Just args) -> VBoolTensorReduceAnd args
@@ -319,6 +322,7 @@ instance (Monad m) => TypedEvalScheme BoolTensorValue Builtin m where
   handleRecordAcc = caseTypeError "RecordAcc" "BoolExpr"
   patternMatch = return . toBoolTensorValue
 
+{-
 fromComparisonTensor ::
   Either
     (ComparisonOp, TensorOp2Args (Thunk Builtin))
@@ -336,7 +340,7 @@ toComparisonTensor (op, TensorOp2Args dims e1 e2) = case dims of
     VDimsNil -> mkExpr accessCompareRatTensorPointwise (op, TensorOp2Args dims e1 e2)
     VDimsCons d ds -> mkExpr accessCompareRatTensorReduced (op, TensorReduceComparisonArgs d ds e1 e2)
     _ -> developerError "Unexpected tensorOp2Args for comparison"
-
+-}
 -------------------------------------------------------------------------------
 -- Naturals
 
@@ -397,11 +401,14 @@ data IndexValue
   | VIndexBoundVar Lv (ForcedSpine Builtin)
   | VIndexIf (IfArgs (Thunk Builtin))
   | VIndexRecordAcc (Thunk Builtin) (RecordValue Builtin) FieldName (ForcedSpine Builtin)
+  | VIndexParameter Identifier
+  | VIndexAtVector (AtVectorArgs (Thunk Builtin))
 
 builtinToIndexValue :: Builtin -> ForcedSpine Builtin -> IndexValue
 builtinToIndexValue b spine = case VBuiltin b spine of
   (getExpr accessIndexLiteral -> Just (i, _)) -> VIndexLiteral i
   (getExpr accessIf -> Just args) -> VIndexIf args
+  (getExpr accessAtVector -> Just args) -> VIndexAtVector args
   _ -> developerError $ "ill-typed Index expression:" <+> pretty b <+> prettyVerbose spine
 
 toIndexValue :: ForcedValue Builtin -> IndexValue
@@ -409,8 +416,10 @@ toIndexValue = \case
   VBuiltin b spine -> builtinToIndexValue b spine
   VBoundVar lv spine -> VIndexBoundVar lv spine
   VRecordAcc typ record field spine -> VIndexRecordAcc typ (toRecordValue record) field spine
+  VFreeVar ident spine -> case spine of
+    [] -> VIndexParameter ident
+    _ -> illTyped "VFreeVar"
   VMeta {} -> illTyped "VMeta"
-  VFreeVar {} -> illTyped "VFreeVar"
   VPi {} -> illTyped "VPi"
   VLam {} -> illTyped "VLam"
   VRecord {} -> illTyped "VRecord"
@@ -477,6 +486,26 @@ instance (Monad m) => TypedEvalScheme DimensionsValue Builtin m where
   patternMatch = return . toDimensionsValue
 
 -------------------------------------------------------------------------------
+-- Vector
+
+-- | A view on all possible expressions that can have type `Nat`.
+data VectorValue
+  = VVectorBoundVar Lv (ForcedSpine Builtin)
+  | VVectorDataset Identifier
+  | VVectorLiteral (VectorLitArgs (Thunk Builtin))
+  | VVectorIf (IfArgs (Thunk Builtin))
+  | VVectorForeach (ForeachVectorArgs (Thunk Builtin))
+
+toVectorValue :: ForcedValue Builtin -> VectorValue
+toVectorValue value = case value of
+  VBoundVar v spine -> VVectorBoundVar v spine
+  VFreeVar ident [] -> VVectorDataset ident
+  (getExpr accessVecLit -> Just args) -> VVectorLiteral args
+  (getExpr accessIf -> Just args) -> VVectorIf args
+  (getExpr accessForeachVector -> Just args) -> VVectorForeach args
+  _ -> developerError $ "ill-typed Vector expression:" <+> prettyVerbose value
+
+-------------------------------------------------------------------------------
 -- Rational Tensors
 
 -- | A view on all possible expressions that can have type `Tensor Rat`.
@@ -489,13 +518,17 @@ data RatTensorValue
   | VReduceMinRatTensor (TensorReductionArgs (Thunk Builtin))
   | VReduceMaxRatTensor (TensorReductionArgs (Thunk Builtin))
   | VNegRatTensor (TensorOp1Args (Thunk Builtin))
+  | VLogRatTensor (TensorOp1Args (Thunk Builtin))
+  | VExpRatTensor (TensorOp1Args (Thunk Builtin))
   | VAddRatTensor (TensorOp2Args (Thunk Builtin))
   | VSubRatTensor (TensorOp2Args (Thunk Builtin))
   | VMulRatTensor (TensorOp2Args (Thunk Builtin))
   | VDivRatTensor (TensorOp2Args (Thunk Builtin))
   | VMinRatTensor (TensorOp2Args (Thunk Builtin))
   | VMaxRatTensor (TensorOp2Args (Thunk Builtin))
-  | VRatAt (AtTensorArgs (Thunk Builtin))
+  | VPowRatTensor (TensorOp2Args (Thunk Builtin))
+  | VRatAtTensor (AtTensorArgs (Thunk Builtin))
+  | VRatAtVector (AtVectorArgs (Thunk Builtin))
   | VRatForeach (ForeachTensorArgs (Thunk Builtin))
   | VIfRatTensor (IfArgs (Thunk Builtin))
   | VNetworkApplication Identifier (NetworkAppArgs (Thunk Builtin))
@@ -518,14 +551,18 @@ toRatTensorValueFromBuiltin b spine = case VBuiltin b spine of
   (getExpr accessReduceMinRat -> Just args) -> VReduceMinRatTensor args
   (getExpr accessReduceMaxRat -> Just args) -> VReduceMaxRatTensor args
   (getExpr accessNegRatTensor -> Just args) -> VNegRatTensor args
+  (getExpr accessLogRatTensor -> Just args) -> VLogRatTensor args
+  (getExpr accessExpRatTensor -> Just args) -> VExpRatTensor args
   (getExpr accessAddRatTensor -> Just args) -> VAddRatTensor args
   (getExpr accessSubRatTensor -> Just args) -> VSubRatTensor args
   (getExpr accessMulRatTensor -> Just args) -> VMulRatTensor args
   (getExpr accessDivRatTensor -> Just args) -> VDivRatTensor args
   (getExpr accessMinRatTensor -> Just args) -> VMinRatTensor args
   (getExpr accessMaxRatTensor -> Just args) -> VMaxRatTensor args
+  (getExpr accessPowRatTensor -> Just args) -> VPowRatTensor args
   (getExpr accessIf -> Just args) -> VIfRatTensor args
-  (getExpr accessAtTensor -> Just args) -> VRatAt args
+  (getExpr accessAtTensor -> Just args) -> VRatAtTensor args
+  (getExpr accessAtVector -> Just args) -> VRatAtVector args
   (getExpr accessForeachTensor -> Just args) -> VRatForeach args
   _ -> developerError $ "ill-typed RatTensor builtin:" <+> pretty b
 
