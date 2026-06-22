@@ -49,23 +49,22 @@ import Vehicle.Data.Variable.Bound.Level (findSliceIndices)
 
 convertType ::
   (MonadLogic m) =>
-  VType Builtin ->
-  m (VType LossBuiltin)
-convertType typ = logConversion typ $ case toTypeValue typ of
-  VPiType binder closure -> convertPiType binder closure
-  VUnitType {} -> unexpectedOperation "unit type"
-  VFreeTypeVar {} -> unexpectedOperation "free var type"
-  VBoolType -> convertBoolType
-  VBoundTypeVar lv spine -> convertBoundVar lv spine
-  VRatType -> return IRatType
-  VIndexType n -> IIndexType <$> convertDim n
-  VNatType -> return INatType
-  VListType tElem -> IListType <$> convertType tElem
-  VVectorType tElem d -> IVectorType <$> convertType tElem <*> convertDim d
-  VBoolTensorType ds -> ITensorType <$> convertBoolType <*> convertDims ds
-  VRatTensorType ds -> ITensorType IRatType <$> convertDims ds
-  VNatTensorType ds -> ITensorType INatType <$> convertDims ds
-  VIndexTensorType n ds -> (ITensorType . IIndexType <$> convertDim n) <*> convertDims ds
+  Thunk Builtin ->
+  m (Thunk LossBuiltin)
+convertType typ = logConversion typ $ do
+  forcedType <- force typ
+  Forced <$> case toTypeValue forcedType of
+    VPiType binder closure -> convertPiType binder closure
+    VUnitType {} -> unexpectedOperation "unit type"
+    VTypeFreeVar {} -> unexpectedOperation "free var type"
+    VBoolType -> convertBoolType
+    VTypeBoundVar lv spine -> convertBoundVar lv spine
+    VRatType -> return IRatType
+    VIndexType n -> IIndexType <$> convertDim n
+    VNatType -> return INatType
+    VListType tElem -> IListType <$> convertType tElem
+    VVectorType tElem d -> IVectorType <$> convertType tElem <*> convertDim d
+    VTensorType tElem ds -> ITensorType <$> convertType tElem <*> convertDims ds
 
 convertBoolType :: (MonadLogic m) => m (ForcedType LossBuiltin)
 convertBoolType = return IRatType
@@ -104,7 +103,7 @@ convertDims value = logConversion value $ do
     VDimsCons d ds -> IDimCons <$> convertDim d <*> convertDims ds
     VDimsBoundVar lv spine -> convertBoundVar lv spine
     VDimsIf args -> convertIf args
-    VDimsRecordAcc {} -> _
+    VDimsRecordAcc typ record field spine -> convertRecordAcc typ record field spine
 
 --------------------------------------------------------------------------------
 -- Variables
@@ -282,12 +281,12 @@ convertIndex ::
 convertIndex value = logConversion value $ do
   forcedValue <- force value
   Forced <$> case toIndexValue forcedValue of
-    VIndexLiteral i -> IIndexLiteral i <$> convertDim dim
+    VIndexLiteral i -> IIndexLiteral i _
     VIndexBoundVar v spine -> convertBoundVar v spine
     VIndexParameter ident -> return $ VFreeVar ident []
     VIndexIf args -> convertIf args
     VIndexAtVector args -> convertAtVector convertIndex args
-    VIndexRecordAcc {} -> _
+    VIndexRecordAcc typ record field spine -> convertRecordAcc typ record field spine
 
 --------------------------------------------------------------------------------
 -- Rat
@@ -323,7 +322,7 @@ convertRatTensor value = logConversion value $ do
     VRatAtTensor args -> convertAtTensor convertRatTensor args
     VRatAtVector args -> convertAtVector (convertVector convertRatTensor) args
     VRatForeach args -> convertForeachTensor convertRatTensor args
-    VRatTensorRecordAcc {} -> developerError "Record accesses in loss functions are not supported yet"
+    VRatTensorRecordAcc typ record field spine -> convertRecordAcc typ record field spine
 
 --------------------------------------------------------------------------------
 -- Vector
@@ -450,6 +449,15 @@ convertAtVector convertVec (AtVectorArgs typ dim xs i) = do
   xs' <- convertVec xs
   i' <- convertIndex i
   return $ mkExpr accessAtVector $ AtVectorArgs type' dim' xs' i'
+
+convertRecordAcc ::
+  (MonadLogic m) =>
+  Thunk Builtin ->
+  RecordValue Builtin ->
+  FieldName ->
+  ForcedSpine Builtin ->
+  m (ForcedValue LossBuiltin)
+convertRecordAcc typ record field spine = _
 
 --------------------------------------------------------------------------------
 -- Utils

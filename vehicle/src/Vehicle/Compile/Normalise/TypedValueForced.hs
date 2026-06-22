@@ -397,7 +397,7 @@ instance (Monad m) => TypedEvalScheme NatValue Builtin m where
 
 -- | A view on all possible expressions that can have type `Index n`.
 data IndexValue
-  = VIndexLiteral Int
+  = VIndexLiteral Int (Thunk Builtin)
   | VIndexBoundVar Lv (ForcedSpine Builtin)
   | VIndexIf (IfArgs (Thunk Builtin))
   | VIndexRecordAcc (Thunk Builtin) (RecordValue Builtin) FieldName (ForcedSpine Builtin)
@@ -406,7 +406,7 @@ data IndexValue
 
 builtinToIndexValue :: Builtin -> ForcedSpine Builtin -> IndexValue
 builtinToIndexValue b spine = case VBuiltin b spine of
-  (getExpr accessIndexLiteral -> Just (i, _)) -> VIndexLiteral i
+  (getExpr accessIndexLiteral -> Just (i, args)) -> VIndexLiteral i (indexLiteralDim args)
   (getExpr accessIf -> Just args) -> VIndexIf args
   (getExpr accessAtVector -> Just args) -> VIndexAtVector args
   _ -> developerError $ "ill-typed Index expression:" <+> pretty b <+> prettyVerbose spine

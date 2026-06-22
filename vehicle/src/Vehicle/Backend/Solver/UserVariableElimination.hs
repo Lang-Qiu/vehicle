@@ -22,6 +22,7 @@ import Vehicle.Backend.Solver.UserVariableElimination.PurifyAssertion (purifyAss
 import Vehicle.Compile.Constants.Rational
 import Vehicle.Compile.Error
 import Vehicle.Compile.ExpandResources.Core (lookupNetworkInfo)
+import Vehicle.Compile.ExpandResources.Network (getTensorRecordShape)
 import Vehicle.Compile.LiftIf (unfoldIf)
 import Vehicle.Compile.LowerNot (lowerNot)
 import Vehicle.Compile.Normalise.NBE
@@ -34,7 +35,7 @@ import Vehicle.Compile.Unblock qualified as Unblocking
 import Vehicle.Compile.Variable (createUserVar)
 import Vehicle.Data.Builtin.Interface.Normalise (evalAtTensor, getDims, unoptimisedEvalReduceAndTensor)
 import Vehicle.Data.Builtin.Standard
-import Vehicle.Data.Builtin.Standard.Scoping (constructFromTensorFreeVar, constructTensorisableDims, constructToTensorFreeVar)
+import Vehicle.Data.Builtin.Standard.Scoping (constructFromTensorFreeVar, constructToTensorFreeVar)
 import Vehicle.Data.Code.BooleanExpr (elimIfTree)
 import Vehicle.Data.Code.DSL
 import Vehicle.Data.Code.Interface
@@ -82,7 +83,7 @@ wrapQuantifyRecord QuantifyRecordArgs {..} = do
   -- Construct \r -> body from binder and body in record quantifier args
   recordQLam <- unnormaliseInCtx $ VLam quantifyRecordBinder quantifyRecordBody
   fields <- getRecordFields recordTypeIdent
-  let shape = constructTensorisableDims fields
+  shape <- getTensorRecordShape fields
   let dims = mkDims shape
 
   -- Build tensor binder with appropriate dims and type for record
